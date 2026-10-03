@@ -100,7 +100,7 @@
   "button.compare": "Compare",
   "button.delete": "Delete",
   "button.discard": "Discard",
-  "button.generate": "Generate (Ctrl+Enter)",
+  "button.generate": "Generate (Enter)",
   "button.enhance": "Enhance",
   "button.next": "Next",
   "button.previous": "Prev",
@@ -587,11 +587,11 @@
   "help.links.novelai.name": "NovelAI Official",
   "help.links.open_failed": "Failed to open URL: {0}",
   "help.overview.dialog_title": "Overview",
-  "help.overview.image.body": "1. Select the model, enter prompts, and adjust parameters in the left panel.\n2. Click Generate or press Ctrl+Enter to send the request.\n3. Results are saved automatically to the output/ folder.\n4. You can continue by sending the result to I2I or post-processing.",
+  "help.overview.image.body": "1. Select the model, enter prompts, and adjust parameters in the left panel.\n2. Click Generate or press Enter to send the request (Shift+Enter adds a line break).\n3. Results are saved automatically to the output/ folder.\n4. You can continue by sending the result to I2I or post-processing.",
   "help.overview.image.title": "Image Generation",
   "help.overview.i2i.body": "1. Import an image, then choose Inpaint for masked edits or Denoise for whole-image variation.\n2. Adjust the mask, denoise strength, noise, prompts, and size as needed.\n3. Click Generate to send the I2I request; apply, compare, redo, or discard the result from the result bar.",
   "help.overview.i2i.title": "I2I Mode",
-  "help.overview.shortcuts.body": "Ctrl+Z / Ctrl+Y: Undo / Redo mask\nCtrl+I: Invert mask\nCtrl+Shift+I: Fill blank area\nCtrl+D: Clear mask\nCtrl++: Expand mask\nCtrl+-: Shrink mask\nCtrl+Enter: Send generation request\nCtrl+S: Save\nCtrl+Shift+S: Save as",
+  "help.overview.shortcuts.body": "Ctrl+Z / Ctrl+Y: Undo / Redo mask\nCtrl+I: Invert mask\nCtrl+Shift+I: Fill blank area\nCtrl+D: Clear mask\nCtrl++: Expand mask\nCtrl+-: Shrink mask\nEnter: Send generation request; Shift+Enter: New line (Ctrl+Enter still sends)\nCtrl+S: Save\nCtrl+Shift+S: Save as",
   "help.overview.shortcuts.title": "Shortcuts",
   "help.overview.tools.body": "B: Brush\nE: Eraser\nR: Rectangle selection\nMouse wheel: Adjust brush size",
   "help.overview.tools.title": "Drawing Tools",
@@ -1172,5 +1172,7 @@
   "character.layout.size": "Canvas {0} × {1}; drag a numbered point to position that character.",
   "api.error.request_timeout": "Request timed out after {0} seconds without receiving a complete result.",
   "settings.api.enabled": "Enable this account",
-  "common.apply": "Apply"
+  "common.apply": "Apply",
+  "i2i.enhance.hint": "Enhance the current canvas or selected preview. Show the result in Generation and keep the redraw canvas.",
+  "enhance.workspace_changed": "Workspace changed before sending Enhance. Please retry from the original workspace."
 }

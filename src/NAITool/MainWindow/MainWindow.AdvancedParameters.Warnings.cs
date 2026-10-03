@@ -308,9 +308,10 @@ public sealed partial class MainWindow
         return EstimateGenEnhanceAnlasCost(output.Width, output.Height, values.Item1, values.Item2);
     }
 
-    private int EstimateGenEnhanceAnlasCost(int width, int height, double strength, double noise)
+    private int EstimateGenEnhanceAnlasCost(int width, int height, double strength, double noise,
+        NAIParameters? sourceParameters = null)
     {
-        var parameters = CreateGenEnhanceParameters(_settings.Settings.GenParameters, strength, noise);
+        var parameters = CreateGenEnhanceParameters(sourceParameters ?? _settings.Settings.GenParameters, strength, noise);
         return EstimatePromptRequestAnlasCost(parameters, parameters.Model, width, height, imageToImageOverride: true);
     }
 
@@ -435,6 +436,7 @@ public sealed partial class MainWindow
 
     private void UpdateBtnGenerateForApiKey()
     {
+        UpdateI2IEnhanceButtons();
         if (IsAnyGenerateLoopRunning()) return;
         RefreshLocalGenerationAccountStatus();
         BtnGenerate.IsEnabled = _currentMode == AppMode.ImageGeneration

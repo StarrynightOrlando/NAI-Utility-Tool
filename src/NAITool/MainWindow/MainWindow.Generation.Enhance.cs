@@ -20,10 +20,12 @@ public sealed partial class MainWindow
         int OutputWidth,
         int OutputHeight);
 
-    private async Task<EnhanceOptions?> ShowGenEnhanceSettingsDialogAsync(int sourceWidth, int sourceHeight)
+    private async Task<EnhanceOptions?> ShowGenEnhanceSettingsDialogAsync(int sourceWidth, int sourceHeight,
+        NAIParameters? sourceParameters = null)
     {
         var settings = _settings.Settings;
-        string model = settings.GenParameters.Model;
+        sourceParameters ??= settings.GenParameters;
+        string model = NormalizePromptPresetModelKey(sourceParameters.Model);
         var availableAmounts = EnhanceRules.GetAvailableAmounts(sourceWidth, sourceHeight);
         if (availableAmounts.Count == 0)
         {
@@ -147,7 +149,7 @@ public sealed partial class MainWindow
             double strength = individualToggle.IsOn ? Math.Clamp(strengthBox.Value, 0.01, 0.99) : mapped.Strength;
             double noise = individualToggle.IsOn ? Math.Clamp(noiseBox.Value, 0, 0.99) : mapped.Noise;
             var dims = EnhanceRules.GetOutputDimensions(sourceWidth, sourceHeight, amount, useMax);
-            int cost = EstimateGenEnhanceAnlasCost(dims.Width, dims.Height, strength, noise);
+            int cost = EstimateGenEnhanceAnlasCost(dims.Width, dims.Height, strength, noise, sourceParameters);
             summary.Text = Lf("enhance.summary", dims.Width, dims.Height, strength, noise);
             bool overCostLimit = !settings.UsesCustomApiBaseUrl &&
                 NovelAiAnlasCalculator.PaidBaseCost(model, dims.Width, dims.Height,
@@ -271,7 +273,8 @@ public sealed partial class MainWindow
         await BeginGenEnhanceAsync(_currentGenImageBytes, _currentGenImagePath);
     }
 
-    private async Task<bool> BeginGenEnhanceAsync(byte[] imageBytes, string? imagePath, bool forceRandomSeed = false)
+    private async Task<bool> BeginGenEnhanceAsync(byte[] imageBytes, string? imagePath, bool forceRandomSeed = false,
+        NAIParameters? sourceParameters = null, bool switchToGenerationOnSuccess = false)
     {
         if (_generateRequestRunning)
             return false;
@@ -289,12 +292,15 @@ public sealed partial class MainWindow
         }
 
         SyncPromptGenerationInputsToState();
+        sourceParameters ??= _settings.Settings.GenParameters;
+        sourceParameters = CreateGenEnhanceParameters(sourceParameters, sourceParameters.DenoiseStrength,
+            sourceParameters.DenoiseNoise);
         if (!TryValidateCharacterCount(out string characterError))
         {
             TxtStatus.Text = characterError;
             return false;
         }
-        var options = await ShowGenEnhanceSettingsDialogAsync(width, height);
+        var options = await ShowGenEnhanceSettingsDialogAsync(width, height, sourceParameters);
         if (options == null)
             return false;
         if (!await ValidateGenEnhanceSizeAsync(options.OutputWidth, options.OutputHeight))
@@ -302,7 +308,8 @@ public sealed partial class MainWindow
 
         _settings.Save();
         SetGenResultBarRequested(false);
-        return await DoGenEnhanceAsync(imageBytes, imagePath, options, forceRandomSeed);
+        return await DoGenEnhanceAsync(imageBytes, imagePath, options, forceRandomSeed,
+            sourceParameters, switchToGenerationOnSuccess);
     }
 
     private async Task<bool> ValidateGenEnhanceSizeAsync(int width, int height)
@@ -335,7 +342,8 @@ public sealed partial class MainWindow
     }
 
     private async Task<bool> DoGenEnhanceAsync(byte[] sourceImageBytes, string? sourceImagePath,
-        EnhanceOptions options, bool forceRandomSeed = false)
+        EnhanceOptions options, bool forceRandomSeed = false,
+        NAIParameters? sourceParameters = null, bool switchToGenerationOnSuccess = false)
     {
         if (_generateRequestRunning) return false;
         if (!TryGetImageDimensions(sourceImageBytes, out int sourceWidth, out int sourceHeight))
@@ -354,7 +362,9 @@ public sealed partial class MainWindow
         _currentGenImageBytes = sourceImageBytes;
         _currentGenImagePath = sourceImagePath;
 
-        var enhanceParams = CreateGenEnhanceParameters(_settings.Settings.GenParameters, options.Strength, options.Noise);
+        var enhanceParams = CreateGenEnhanceParameters(sourceParameters ?? _settings.Settings.GenParameters,
+            options.Strength, options.Noise);
+        var sourceWorkspace = _currentMode;
         string requestedSeed = "0";
         string? pendingHistoryId = null;
 
@@ -368,6 +378,11 @@ public sealed partial class MainWindow
             await ShowGenPreviewAsync(sourceImageBytes, sourceWidth, sourceHeight);
             string imageBase64 = await Task.Run(() => NovelAIService.PrepareEnhancedImageBase64(
                 sourceImageBytes, requestWidth, requestHeight), ct);
+            if (_currentMode != sourceWorkspace)
+            {
+                TxtStatus.Text = L("enhance.workspace_changed");
+                return false;
+            }
             string actualSeed;
             string prompt;
             string negPrompt;
@@ -394,6 +409,11 @@ public sealed partial class MainWindow
                 {
                     string? encodeError = await EnsureVibesEncodedAsync(enhanceParams.Model, ct);
                     if (encodeError != null) { TxtStatus.Text = encodeError; return false; }
+                }
+                if (_currentMode != sourceWorkspace)
+                {
+                    TxtStatus.Text = L("enhance.workspace_changed");
+                    return false;
                 }
 
                 chars = (CurrentCharacterEntries.Count > 0 && !IsV3ModelKey(enhanceParams.Model)) ? GetCharacterData(wildcardContext) : null;
@@ -488,6 +508,9 @@ public sealed partial class MainWindow
                 RemovePendingHistoryItem(pendingHistoryId);
             }
 
+            if (switchToGenerationOnSuccess)
+                SwitchMode(AppMode.ImageGeneration);
+
             SetGenResultBarRequested(true, resetPosition: true);
 
             _ = RefreshAnlasInfoAsync(forceRefresh: true);
@@ -524,7 +547,7 @@ public sealed partial class MainWindow
 
     private static NAIParameters CreateGenEnhanceParameters(NAIParameters source, double strength, double noise) => new()
     {
-        Model = source.Model,
+        Model = NormalizePromptPresetModelKey(source.Model),
         Sampler = source.Sampler,
         Schedule = source.Schedule,
         Scale = source.Scale,

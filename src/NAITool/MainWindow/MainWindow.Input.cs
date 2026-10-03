@@ -217,6 +217,7 @@ public sealed partial class MainWindow
 
     private void OnGlobalKeyDown(object sender, KeyRoutedEventArgs e)
     {
+        if (e.Handled) return;
         if (e.Key == Windows.System.VirtualKey.Enter)
         {
             var ctrl = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(
@@ -370,12 +371,16 @@ public sealed partial class MainWindow
 
         if (e.Key == Windows.System.VirtualKey.Enter)
         {
-            var ctrl = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(
-                Windows.System.VirtualKey.Control);
-            if (ctrl.HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down))
+            bool shift = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(
+                Windows.System.VirtualKey.Shift).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+            bool alt = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(
+                Windows.System.VirtualKey.Menu).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+            if (shift || alt) return;
+            if (IsPromptMode(_currentMode))
             {
-                OnGenerate(sender, new RoutedEventArgs());
                 e.Handled = true;
+                CloseAutoComplete();
+                OnGenerate(sender, new RoutedEventArgs());
                 return;
             }
         }
@@ -431,6 +436,7 @@ public sealed partial class MainWindow
 
     private void OnPromptKeyDown(object sender, KeyRoutedEventArgs e)
     {
+        if (e.Handled) return;
         if (sender is PromptTextBox { IsResizeCornerFocused: true }) return;
         if (e.Key == Windows.System.VirtualKey.Enter)
         {

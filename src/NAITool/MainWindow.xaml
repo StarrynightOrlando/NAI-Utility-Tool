@@ -1767,6 +1767,7 @@
                                     Style="{StaticResource SubtleButtonStyle}">
                                 <SymbolIcon Symbol="Forward"/>
                             </Button>
+                            <Button x:Name="BtnEnhanceI2IResult" Click="OnEnhanceI2IImage"/>
                             <Button Click="OnApplyResult" Style="{StaticResource AccentButtonStyle}">
                                 <StackPanel Orientation="Horizontal" Spacing="6">
                                     <SymbolIcon Symbol="Accept"/>
@@ -1985,6 +1986,8 @@
                         <TextBlock x:Name="TxtZoomInfo" Text=""
                                    Style="{StaticResource CaptionTextBlockStyle}"
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                        <Button x:Name="BtnEnhanceI2IImage" Click="OnEnhanceI2IImage"
+                                HorizontalAlignment="Stretch"/>
 
                         <TextBlock x:Name="TxtI2IModeLabel" Text="" Style="{StaticResource CaptionTextBlockStyle}"
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>

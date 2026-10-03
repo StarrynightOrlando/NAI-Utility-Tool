@@ -119,7 +119,7 @@
     "button.compare":  "对比",
     "button.delete":  "删除",
     "button.discard":  "舍弃",
-    "button.generate":  "生成 (Ctrl+Enter)",
+    "button.generate":  "生成 (Enter)",
     "button.enhance":  "增强",
     "button.next":  "后",
     "button.previous":  "前",
@@ -587,11 +587,11 @@
     "help.links.novelai.name":  "NovelAI 官方网站",
     "help.links.open_failed":  "打开网址失败：{0}",
     "help.overview.dialog_title":  "操作概览",
-    "help.overview.image.body":  "1. 在左侧栏选择模型、输入提示词、调整参数。\n2. 点击“生成”或按 Ctrl+Enter 发送请求。\n3. 生成结果会自动保存到 output/ 文件夹。\n4. 可将结果继续发送到重绘或后期工作区。",
+    "help.overview.image.body":  "1. 在左侧栏选择模型、输入提示词、调整参数。\n2. 点击“生成”或按 Enter 发送请求（Shift+Enter 换行）。\n3. 生成结果会自动保存到 output/ 文件夹。\n4. 可将结果继续发送到重绘或后期工作区。",
     "help.overview.image.title":  "生图模式",
     "help.overview.i2i.body":  "1. 导入图像后，局部修改可选择遮罩重绘，整图变化可选择降噪重绘。\n2. 按需要调整遮罩、重绘强度、噪声、提示词和尺寸。\n3. 点击“生成”发送 I2I 请求，并在结果栏中应用、对比、重做或舍弃当前结果。",
     "help.overview.i2i.title":  "重绘模式",
-    "help.overview.shortcuts.body":  "Ctrl+Z / Ctrl+Y：撤销 / 重做遮罩\nCtrl+I：反转遮罩\nCtrl+Shift+I：填充空白区域\nCtrl+D：清空遮罩\nCtrl++：扩展遮罩\nCtrl+-：收缩遮罩\nCtrl+Enter：发送生成请求\nCtrl+S：保存\nCtrl+Shift+S：另存为",
+    "help.overview.shortcuts.body":  "Ctrl+Z / Ctrl+Y：撤销 / 重做遮罩\nCtrl+I：反转遮罩\nCtrl+Shift+I：填充空白区域\nCtrl+D：清空遮罩\nCtrl++：扩展遮罩\nCtrl+-：收缩遮罩\nEnter：发送生成请求；Shift+Enter：换行（Ctrl+Enter 仍可发送）\nCtrl+S：保存\nCtrl+Shift+S：另存为",
     "help.overview.shortcuts.title":  "快捷键",
     "help.overview.tools.body":  "B：笔刷\nE：橡皮擦\nR：矩形选区\n滚轮：调整笔刷大小",
     "help.overview.tools.title":  "绘图工具",
@@ -1172,5 +1172,7 @@
   "character.layout.size": "画布 {0} × {1}；拖动编号点来定位对应角色。",
   "api.error.request_timeout": "请求超时（等待超过 {0} 秒），未收到完整结果。",
   "settings.api.enabled": "启用此账号",
-  "common.apply": "应用"
+  "common.apply": "应用",
+  "i2i.enhance.hint": "增强当前画布或预览结果；完成后在生图页显示，保留重绘画布。",
+  "enhance.workspace_changed": "工作区已切换，增强请求未发送。请在原工作区重试。"
 }

@@ -447,6 +447,7 @@ public sealed partial class MainWindow
         }
 
         UpdateFileMenuState();
+        UpdateI2IEnhanceButtons();
     }
 
     private void UpdateToolMenuStates()
