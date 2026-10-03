@@ -1174,5 +1174,6 @@
   "settings.api.enabled": "Enable this account",
   "common.apply": "Apply",
   "i2i.enhance.hint": "Enhance the current canvas or selected preview. Show the result in Generation and keep the redraw canvas.",
-  "enhance.workspace_changed": "Workspace changed before sending Enhance. Please retry from the original workspace."
+  "enhance.workspace_changed": "Workspace changed before sending Enhance. Please retry from the original workspace.",
+  "i2i.applied_sent_to_generation": "Redraw applied and sent to Generation, ready for Enhance. The redraw canvas is preserved."
 }

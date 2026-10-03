@@ -177,6 +177,7 @@ public sealed partial class MainWindow
 
     private void UpdateI2IResultNavigator()
     {
+        UpdateI2IEnhanceButtons();
         if (TxtI2IResultIndex == null || BtnPreviousI2IResult == null || BtnNextI2IResult == null)
             return;
 
@@ -795,6 +796,7 @@ public sealed partial class MainWindow
         {
             await ApplyInpaintResultAsync();
             TxtStatus.Text = L("inpaint.result_applied");
+            await SendConfirmedI2IToGenerationAsync();
         }
         catch (Exception ex) { TxtStatus.Text = Lf("inpaint.apply_failed", ex.Message); }
         finally

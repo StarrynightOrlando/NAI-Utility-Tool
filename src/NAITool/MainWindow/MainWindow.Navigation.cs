@@ -386,6 +386,7 @@ public sealed partial class MainWindow
 
     private void UpdateFloatingResultBarsVisibility()
     {
+        UpdateI2IEnhanceButtons();
         bool showGenResultBar =
             (_genResultBarRequested ||
              (_genResultBarResident && _currentGenImageBytes != null)) &&

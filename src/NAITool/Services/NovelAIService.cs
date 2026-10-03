@@ -633,6 +633,7 @@ public partial class NovelAIService : IDisposable
         byte[]? imageBytes = null,
         Exception? exception = null)
     {
+        WriteFailureSummary(requestName, payload, elapsedMs, response, exception);
         if (!_settings.Settings.DevLogEnabled)
             return;
 

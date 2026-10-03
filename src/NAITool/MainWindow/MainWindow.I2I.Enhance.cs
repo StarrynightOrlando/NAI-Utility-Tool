@@ -1,4 +1,6 @@
 using Microsoft.UI.Xaml;
+using System.Text.Json;
+using NAITool.Services;
 
 namespace NAITool;
 
@@ -51,5 +53,31 @@ public sealed partial class MainWindow
             _i2iEnhancePreparing = false;
             UpdateI2IEnhanceButtons();
         }
+    }
+
+    private async Task SendConfirmedI2IToGenerationAsync()
+    {
+        // Called only after Apply has committed the selected redraw candidate.
+        // This is a local handoff; it never sends a generation/Enhance request.
+        var bytes = await BuildI2ISaveBytesAsync(stripMetadata: false);
+        if (bytes == null || bytes.Length == 0) return;
+
+        SyncPromptGenerationInputsToState();
+        var parameters = JsonSerializer.Deserialize<NAIParameters>(JsonSerializer.Serialize(ImageRequestParameters))!;
+        parameters.Model = NormalizePromptPresetModelKey(parameters.Model);
+        _settings.Settings.GenParameters = parameters;
+        _genPositivePrompt = _i2iPositivePrompt;
+        _genNegativePrompt = _i2iNegativePrompt;
+        _genStylePrompt = _i2iStylePrompt;
+        LoadRememberedCharacters(_genCharacters, _i2iCharacters.Select(CreateRememberedCharacterState).ToList());
+        _currentGenImageBytes = bytes;
+        _currentGenImagePath = null;
+        await ShowGenPreviewAsync(bytes);
+        SwitchMode(AppMode.ImageGeneration);
+        _genResultBarResident = true;
+        SetGenResultBarRequested(true, resetPosition: true);
+        UpdateGenEnhanceButtonWarning();
+        TxtStatus.Text = L("i2i.applied_sent_to_generation");
+        _settings.Save();
     }
 }

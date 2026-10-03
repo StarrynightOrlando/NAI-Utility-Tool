@@ -105,6 +105,7 @@ public sealed partial class MainWindow
     {
         _i2iPreviewDirty = false;
         MaskCanvas.MarkWorkspaceClean();
+        UpdateI2IEnhanceButtons();
     }
 
     private void MarkUpscaleWorkspaceClean()
