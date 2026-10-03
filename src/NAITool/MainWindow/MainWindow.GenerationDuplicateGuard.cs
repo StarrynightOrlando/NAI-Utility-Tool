@@ -106,7 +106,7 @@ public sealed partial class MainWindow
         NAIParameters parameters,
         int width,
         int height,
-        int actualSeed,
+        long actualSeed,
         string prompt,
         string negativePrompt,
         List<CharacterPromptInfo>? characters,
@@ -147,7 +147,7 @@ public sealed partial class MainWindow
         NAIParameters parameters,
         int width,
         int height,
-        int actualSeed,
+        long actualSeed,
         string prompt,
         string negativePrompt,
         List<CharacterPromptInfo>? characters,
@@ -197,7 +197,7 @@ public sealed partial class MainWindow
         _lastGenerationRequestFingerprint = signature.Fingerprint;
     }
 
-    private void ApplyRequestedSeedToCurrentMode(int seed)
+    private void ApplyRequestedSeedToCurrentMode(long seed)
     {
         CurrentParams.Seed = seed;
         NbSeed.Value = seed;
@@ -208,7 +208,7 @@ public sealed partial class MainWindow
 
     private async Task<DuplicateGenerationDecision> CheckDuplicateGenerationRequestAsync(
         GenerationRequestSignature signature,
-        int requestedSeed)
+        long requestedSeed)
     {
         if (_autoGenRunning || _continuousGenRunning)
             return DuplicateGenerationDecision.Proceed;
