@@ -1171,5 +1171,6 @@
   "character.layout.coordinate": "角色 {0}：X {1:F3}，Y {2:F3}",
   "character.layout.size": "画布 {0} × {1}；拖动编号点来定位对应角色。",
   "api.error.request_timeout": "请求超时（等待超过 {0} 秒），未收到完整结果。",
-  "settings.api.enabled": "启用此账号"
+  "settings.api.enabled": "启用此账号",
+  "common.apply": "应用"
 }

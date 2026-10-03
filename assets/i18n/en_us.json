@@ -1171,5 +1171,6 @@
   "character.layout.coordinate": "Character {0}: X {1:F3}, Y {2:F3}",
   "character.layout.size": "Canvas {0} × {1}; drag a numbered point to position that character.",
   "api.error.request_timeout": "Request timed out after {0} seconds without receiving a complete result.",
-  "settings.api.enabled": "Enable this account"
+  "settings.api.enabled": "Enable this account",
+  "common.apply": "Apply"
 }
