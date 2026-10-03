@@ -42,7 +42,17 @@ public sealed partial class MainWindow
         var models = _currentMode == AppMode.ImageGeneration || _i2iEditMode == I2IEditMode.Denoise
             ? GenerationModels
             : I2IModels;
-        foreach (var m in models) CboModel.Items.Add(CreateTextComboBoxItem(m));
+        foreach (var m in models)
+        {
+            var item = CreateTextComboBoxItem(m);
+            if (_currentMode == AppMode.I2I && _i2iEditMode == I2IEditMode.Inpaint && m == InpaintModelRouting.V5Curated)
+            {
+                item.Tag = m;
+                item.Content = L("model.v5_curated_inpaint_compat");
+                ToolTipService.SetToolTip(item, L("model.v5_curated_inpaint_hint"));
+            }
+            CboModel.Items.Add(item);
+        }
 
         CboModel.SelectedIndex = Array.IndexOf(models, CurrentParams.Model);
         if (CboModel.SelectedIndex < 0) CboModel.SelectedIndex = 0;
@@ -654,6 +664,7 @@ public sealed partial class MainWindow
     private static string? GetSelectedComboText(ComboBox comboBox) =>
         comboBox.SelectedItem switch
         {
+            ComboBoxItem { Tag: string model } => model,
             string text => text,
             ComboBoxItem { Content: string text } => text,
             _ => null,

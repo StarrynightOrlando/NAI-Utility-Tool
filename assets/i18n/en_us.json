@@ -1175,5 +1175,7 @@
   "common.apply": "Apply",
   "i2i.enhance.hint": "Enhance the current canvas or selected preview. Show the result in Generation and keep the redraw canvas.",
   "enhance.workspace_changed": "Workspace changed before sending Enhance. Please retry from the original workspace.",
-  "i2i.applied_sent_to_generation": "Redraw applied and sent to Generation, ready for Enhance. The redraw canvas is preserved."
+  "i2i.applied_sent_to_generation": "Redraw applied and sent to Generation, ready for Enhance. The redraw canvas is preserved.",
+  "model.v5_curated_inpaint_compat": "V5 Curated (V4.5 Curated inpaint compatibility)",
+  "model.v5_curated_inpaint_hint": "Matches NovelAI's compatibility route: masking uses V4.5 Curated; generation, img2img and Enhance still use V5 Curated."
 }

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Text;
 using System.Text.Json;
@@ -472,7 +472,7 @@ public sealed partial class MainWindow
         var chars = (CurrentCharacterEntries.Count > 0 && !IsCurrentModelV3()) ? GetCharacterData(wildcardContext) : null;
         if (ActiveVibeTransferCount() > 0 && ActivePreciseReferenceCount() == 0)
         {
-            string? encodeError = await EnsureVibesEncodedAsync(_settings.Settings.GenParameters.Model, ct);
+            string? encodeError = await EnsureVibesEncodedAsync(GetCurrentModelKey(), ct);
             if (encodeError != null) { TxtStatus.Text = encodeError; return null; }
         }
         var vibes = GetVibeTransferData();
@@ -690,7 +690,7 @@ public sealed partial class MainWindow
         var chars = (CurrentCharacterEntries.Count > 0 && !IsCurrentModelV3()) ? GetCharacterData(wildcardContext) : null;
         if (ActiveVibeTransferCount() > 0 && ActivePreciseReferenceCount() == 0)
         {
-            string? encodeError = await EnsureVibesEncodedAsync(_settings.Settings.GenParameters.Model, ct);
+            string? encodeError = await EnsureVibesEncodedAsync(GetCurrentModelKey(), ct);
             if (encodeError != null) { TxtStatus.Text = encodeError; return null; }
         }
         var vibes = GetVibeTransferData();

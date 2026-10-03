@@ -805,7 +805,7 @@ public partial class NovelAIService : IDisposable
             return (null, L("api.error.token_missing_network"));
 
         bool streamGeneration = _settings.Settings.StreamGeneration;
-        var naiParams = _settings.Settings.InpaintParameters;
+        var naiParams = InpaintModelRouting.ResolveParameters(_settings.Settings.InpaintParameters);
         if (!_settings.Settings.UsesCustomApiBaseUrl &&
             NovelAiAnlasCalculator.PaidBaseCost(naiParams.Model, width, height, naiParams.Steps,
                 sm: false, strength: IsV4PlusModel(naiParams.Model) ? naiParams.InpaintStrength : 1) > NovelAiAnlasCalculator.MaxBaseCost)

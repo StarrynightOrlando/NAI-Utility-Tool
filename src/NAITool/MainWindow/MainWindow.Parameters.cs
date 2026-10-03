@@ -383,8 +383,8 @@ public sealed partial class MainWindow
         p.Seed = NbSeed.Value;
         p.Variety = ChkVariety.IsChecked == true;
         p.Model = GetSelectedComboText(CboModel) ?? p.Model;
-        p.Sampler = NormalizeSamplerForModel(p.Sampler, p.Model);
-        p.Schedule = NormalizeScheduleForModel(p.Schedule, p.Model);
+        p.Sampler = NormalizeSamplerForModel(p.Sampler, GetCurrentModelKey());
+        p.Schedule = NormalizeScheduleForModel(p.Schedule, GetCurrentModelKey());
     }
 
     private static NAIParameters CreateDefaultGenerationParameters() => new()

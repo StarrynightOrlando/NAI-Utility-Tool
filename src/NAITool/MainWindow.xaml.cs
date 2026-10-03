@@ -293,6 +293,7 @@ public sealed partial class MainWindow : Window
     private static readonly string[] I2IModels =
     [
         "nai-diffusion-5-full-inpainting",
+        InpaintModelRouting.V5Curated,
         "nai-diffusion-4-5-full-inpainting",
         "nai-diffusion-4-5-curated-inpainting",
         "nai-diffusion-4-full-inpainting",

@@ -148,6 +148,7 @@ internal static class ApiTransportChecks
             "Duplicate credentials loaded from disk share quota and validation state.");
         await CheckQuotaRoutingAsync(settings, service, handler);
         await CheckLocalConcurrencyAsync();
+        await CheckCuratedInpaintCompatibilityAsync();
         Console.WriteLine($"Passed {_checks} API transport and persistence checks (in-memory HTTP; synthetic tokens only).");
     }
 
@@ -254,12 +255,43 @@ internal static class ApiTransportChecks
         }
     }
 
+    private static async Task CheckCuratedInpaintCompatibilityAsync()
+    {
+        var settings = new SettingsService();
+        settings.SetApiTokens(["test-a"]);
+        settings.Settings.ApiBaseUrl = "http://127.0.0.1/synthetic";
+        settings.Settings.InpaintParameters.Model = "nai-diffusion-5-curated";
+        using var handler = new AccountHandler();
+        using var client = new HttpClient(handler);
+        using var service = new NovelAIService(settings);
+        const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
+        typeof(NovelAIService).GetField("_httpClient", flags)!.SetValue(service, client);
+        typeof(NovelAIService).GetField("_httpClientProxyKey", flags)!.SetValue(service, "");
+        await service.InpaintAsync("AA==", "AA==", 64, 64, "test", "");
+        var payload = handler.LastPostPayload!.Value;
+        Check(payload.GetProperty("model").GetString() == "nai-diffusion-4-5-curated-inpainting",
+            "V5 Curated masking uses the documented V4.5 Curated inpainting route.");
+        Check(payload.GetProperty("action").GetString() == "infill" &&
+            !payload.GetProperty("parameters").GetProperty("v4_negative_prompt").GetProperty("legacy_uc").GetBoolean(),
+            "Compatibility request retains inpainting action and V4.5 prompt protocol.");
+        Check(settings.Settings.InpaintParameters.Model == "nai-diffusion-5-curated",
+            "Effective backend mapping does not overwrite the user's selected model.");
+        var parameters = new NAIParameters { Model = "nai-diffusion-5-curated", QualityToggle = false };
+        await service.GenerateAsync(64, 64, "test", "", parametersOverride: parameters);
+        Check(handler.LastPostPayload!.Value.GetProperty("model").GetString() == "nai-diffusion-5-curated",
+            "Generation remains on real V5 Curated.");
+        await service.ImageToImageAsync("AA==", 64, 64, "test", "", parametersOverride: parameters, isEnhance: true);
+        Check(handler.LastPostPayload!.Value.GetProperty("model").GetString() == "nai-diffusion-5-curated",
+            "Enhance remains on real V5 Curated.");
+    }
+
     private sealed class AccountHandler : HttpMessageHandler
     {
         private int _getCount, _postCount;
         public int GetCount => _getCount;
         public int PostCount => _postCount;
         public string? LastPostToken { get; private set; }
+        public JsonElement? LastPostPayload { get; private set; }
         public ConcurrentDictionary<string, (int Anlas, int V5)> Balances { get; } = new();
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -289,6 +321,8 @@ internal static class ApiTransportChecks
             }
             Interlocked.Increment(ref _postCount);
             LastPostToken = token;
+            using (var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct)))
+                LastPostPayload = body.RootElement.Clone();
             return new(HttpStatusCode.BadRequest) { Content = new StringContent("synthetic response; no generation") };
         }
     }

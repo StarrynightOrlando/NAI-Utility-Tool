@@ -63,7 +63,12 @@ public sealed partial class MainWindow
     private int ActivePreciseReferenceCount() =>
         _genPreciseReferences.Count(x => !x.IsDisabled);
 
-    private string GetCurrentModelKey() => GetSelectedComboText(CboModel) ?? CurrentParams.Model;
+    private string GetCurrentModelKey()
+    {
+        string selected = GetSelectedComboText(CboModel) ?? CurrentParams.Model;
+        return _currentMode == AppMode.I2I && _i2iEditMode == I2IEditMode.Inpaint
+            ? InpaintModelRouting.Resolve(selected) : selected;
+    }
 
     private static bool IsV3ModelKey(string model)
     {

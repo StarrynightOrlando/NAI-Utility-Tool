@@ -1175,5 +1175,7 @@
   "common.apply": "应用",
   "i2i.enhance.hint": "增强当前画布或预览结果；完成后在生图页显示，保留重绘画布。",
   "enhance.workspace_changed": "工作区已切换，增强请求未发送。请在原工作区重试。",
-  "i2i.applied_sent_to_generation": "已应用重绘结果并发送到生图页，可继续增强；原重绘画布已保留。"
+  "i2i.applied_sent_to_generation": "已应用重绘结果并发送到生图页，可继续增强；原重绘画布已保留。",
+  "model.v5_curated_inpaint_compat": "V5 Curated（V4.5 Curated 重绘兼容）",
+  "model.v5_curated_inpaint_hint": "与 NovelAI 官方兼容方式一致：遮罩重绘使用 V4.5 Curated；生图、降噪重绘和增强仍使用 V5 Curated。"
 }
