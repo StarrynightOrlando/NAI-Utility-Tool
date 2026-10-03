@@ -4,8 +4,10 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
+using System.Globalization;
 using System.Net;
 using System.Net.Http;
+using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
@@ -26,35 +28,20 @@ public class CharacterPromptInfo
     public bool UseCustomPosition { get; set; }
 }
 
-public class NovelAiAccountInfo
-{
-    public int? AnlasBalance { get; init; }
-    public int? V5UsagePercent { get; init; }
-    public int? V5UsageTimeUntilNextPercentSeconds { get; init; }
-    public string TierName { get; init; } = "";
-    public bool IsOpus { get; init; }
-    public bool HasActiveSubscription { get; init; }
-    public int? TierLevel { get; init; }
-    public string? ExpiresAt { get; init; }
-    public bool IsAccountInfoAvailable { get; init; } = true;
-}
-
 /// <summary>
 /// NovelAI API 服务。
 /// </summary>
-public class NovelAIService : IDisposable
+public partial class NovelAIService : IDisposable
 {
     private const string OfficialGenerateUrl = "https://image.novelai.net/ai/generate-image";
     private const string OfficialGenerateStreamUrl = "https://image.novelai.net/ai/generate-image-stream";
     private const string OfficialEncodeVibeUrl = "https://image.novelai.net/ai/encode-vibe";
-    private const string OfficialUpscaleUrl = "https://image.novelai.net/ai/upscale";
     private const string OfficialUserInfoUrl = "https://image.novelai.net/user/information";
     private const string OfficialUserDataUrl = "https://image.novelai.net/user/data";
     private const string OfficialTextChatCompletionUrl = "https://text.novelai.net/oa/v1/chat/completions";
     private static readonly TimeSpan DefaultHttpClientTimeout = TimeSpan.FromSeconds(300);
     private static readonly TimeSpan AccountInfoRequestTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan ImageGenerationRequestTimeout = DefaultHttpClientTimeout;
-    private static readonly TimeSpan OfficialUpscaleRequestTimeout = TimeSpan.FromSeconds(120);
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -67,7 +54,6 @@ public class NovelAIService : IDisposable
     };
 
     private readonly object _httpClientLock = new();
-    private readonly SemaphoreSlim[] _generationAccountSlots = [new(1, 1), new(1, 1)];
     private readonly List<HttpClient> _retiredHttpClients = [];
     private HttpClient? _httpClient;
     private string? _httpClientProxyKey;
@@ -90,8 +76,7 @@ public class NovelAIService : IDisposable
     }
 
     private static string GetCancellationError(CancellationToken ct, TimeSpan timeout) =>
-        ct.IsCancellationRequested
-            ? L("api.error.request_cancelled")
+        ct.IsCancellationRequested ? L("api.error.request_cancelled")
             : Lf("api.error.request_timeout", (int)timeout.TotalSeconds);
 
     private static NovelAiAccountInfo UnavailableAccountInfo() => new()
@@ -122,7 +107,7 @@ public class NovelAIService : IDisposable
             OfficialTextChatCompletionUrl);
     }
 
-    private HttpClient GetOrCreateClient(string? authorizationToken = null)
+    private HttpClient GetOrCreateClient()
     {
         string proxyKey = _settings.Settings.UseProxy && !string.IsNullOrEmpty(_settings.Settings.ProxyPort)
             ? _settings.Settings.ProxyPort
@@ -146,33 +131,8 @@ public class NovelAIService : IDisposable
                 _httpClientProxyKey = proxyKey;
             }
 
-            var token = authorizationToken ?? _settings.Settings.ApiToken;
-            if (!string.IsNullOrEmpty(token))
-                _httpClient.DefaultRequestHeaders.Authorization =
-                    new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
-
             return _httpClient;
         }
-    }
-    private HttpClient GetGenerationClient() => GetOrCreateClient(_settings.GetNextGenerationAccount().Token);
-
-    private async Task<(GenerationAccountSelection Account, SemaphoreSlim Slot)> AcquireGenerationAccountAsync(CancellationToken ct)
-    {
-        var preferred = _settings.GetNextGenerationAccount();
-        var preferredSlot = _generationAccountSlots[preferred.Index];
-        if (await preferredSlot.WaitAsync(0, ct))
-            return (preferred, preferredSlot);
-
-        if (_settings.IsGenerationTokenRotationEnabled)
-        {
-            int alternateIndex = preferred.Index == 0 ? 1 : 0;
-            var alternateSlot = _generationAccountSlots[alternateIndex];
-            if (await alternateSlot.WaitAsync(0, ct))
-                return (_settings.GetGenerationAccount(alternateIndex), alternateSlot);
-        }
-
-        await preferredSlot.WaitAsync(ct);
-        return (preferred, preferredSlot);
     }
 
     public async Task<(bool Success, string Message)> TestConnectionAsync(
@@ -184,10 +144,15 @@ public class NovelAIService : IDisposable
         try
         {
             var client = GetOrCreateClient();
-            client.DefaultRequestHeaders.Authorization =
-                new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
-            var endpoints = GetApiEndpoints();
-            using var response = await client.GetAsync(endpoints.UserInfoUrl, ct);
+            using var timeout = CreateRequestTimeoutTokenSource(AccountInfoRequestTimeout, ct);
+            using var request = CreateAuthorizedRequest(HttpMethod.Get, OfficialUserInfoUrl, token);
+            using var response = await client.SendAsync(request, timeout.Token);
+            if (response.StatusCode is HttpStatusCode.OK or HttpStatusCode.Unauthorized)
+                foreach (var account in _settings.Accounts.Where(a => a.Token == token))
+                {
+                    account.IsTokenValid = response.StatusCode == HttpStatusCode.OK;
+                    if (account.IsTokenValid == false) account.Info = null;
+                }
             return response.StatusCode switch
             {
                 HttpStatusCode.OK => (true, L("settings.network.test.success")),
@@ -262,14 +227,6 @@ public class NovelAIService : IDisposable
     /// tier: 0=Paper, 1=Tablet, 2=Scroll, 3=Opus
     /// trainingStepsLeft: Anlas 余额 (整数 或 { fixedTrainingStepsLeft, purchasedTrainingSteps })
     /// </summary>
-    public async Task<NovelAiAccountInfo?> GetAccountInfoAsync(CancellationToken ct = default)
-    {
-        if (string.IsNullOrWhiteSpace(_settings.Settings.ApiToken))
-            return null;
-
-        return await GetAccountInfoAsync(_settings.Settings.ApiToken, ct);
-    }
-
     public async Task<NovelAiAccountInfo?> GetAccountInfoAsync(string token, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(token))
@@ -283,13 +240,16 @@ public class NovelAIService : IDisposable
             using var requestTimeoutCts = CreateRequestTimeoutTokenSource(AccountInfoRequestTimeout, ct);
             var requestCt = requestTimeoutCts.Token;
             var client = GetOrCreateClient();
-            var endpoints = GetApiEndpoints();
-            using var request = new HttpRequestMessage(HttpMethod.Get, endpoints.UserDataUrl);
-            request.Headers.Authorization =
-                new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+            using var request = CreateAuthorizedRequest(HttpMethod.Get, OfficialUserDataUrl, token);
             using var response = await client.SendAsync(request, requestCt);
             if (!response.IsSuccessStatusCode)
             {
+                if (response.StatusCode == HttpStatusCode.Unauthorized)
+                    foreach (var account in _settings.Accounts.Where(a => a.Token == token))
+                    {
+                        account.IsTokenValid = false;
+                        account.Info = null;
+                    }
                 Debug.WriteLine($"[NAI] /user/data request failed: {(int)response.StatusCode}");
                 return UsesCustomApiBaseUrl && response.StatusCode != HttpStatusCode.Unauthorized
                     ? UnavailableAccountInfo()
@@ -368,6 +328,7 @@ public class NovelAIService : IDisposable
             // NovelAI Diffusion V5 uses a separate, continuously refilling Opus allowance.
             // The official client treats an unavailable/negative allowance as 0%.
             int? v5UsagePercent = null;
+            bool? v5UsageIsNegative = null;
             int? v5UsageTimeUntilNextPercentSeconds = null;
             if (TryGetPropertyIgnoreCase(sub, "usage", out var usageEl) &&
                 usageEl.ValueKind == JsonValueKind.Object)
@@ -380,9 +341,10 @@ public class NovelAIService : IDisposable
                 }
 
                 if (TryGetPropertyIgnoreCase(usageEl, "isNegative", out var negativeEl) &&
-                    negativeEl.ValueKind == JsonValueKind.True)
+                    negativeEl.ValueKind is JsonValueKind.True or JsonValueKind.False)
                 {
-                    v5UsagePercent = 0;
+                    v5UsageIsNegative = negativeEl.GetBoolean();
+                    if (v5UsageIsNegative == true) v5UsagePercent = 0;
                 }
 
                 if (TryGetPropertyIgnoreCase(usageEl, "timeUntilNextPercent", out var nextPercentTimeEl))
@@ -414,6 +376,7 @@ public class NovelAIService : IDisposable
             {
                 AnlasBalance = anlas,
                 V5UsagePercent = v5UsagePercent,
+                V5UsageIsNegative = v5UsageIsNegative,
                 V5UsageTimeUntilNextPercentSeconds = v5UsageTimeUntilNextPercentSeconds,
                 TierName = tierName,
                 IsOpus = isOpus,
@@ -437,11 +400,7 @@ public class NovelAIService : IDisposable
     private static bool IsV45Model(string model) =>
         model.Contains("4-5", StringComparison.Ordinal);
 
-    internal static bool IsV5Model(string model)
-    {
-        string normalizedModel = NormalizeModelKey(model);
-        return normalizedModel is "nai-diffusion-5" or "nai-diffusion-5-full" or "nai-diffusion-5-curated";
-    }
+    internal static bool IsV5Model(string model) => NovelAiAnlasCalculator.IsV5Model(model);
 
     private static bool SupportsVibeTransferModel(string model) =>
         !IsV5Model(model);
@@ -755,7 +714,7 @@ public class NovelAIService : IDisposable
         }
     }
 
-    private static async Task<byte[]?> ReadGeneratedImageBytesAsync(HttpContent content, CancellationToken ct)
+    private static async Task<byte[]?> ReadGeneratedImageBytesAsync(HttpContent content, CancellationToken ct, bool findImageEntry = false)
     {
         var responseBytes = await content.ReadAsByteArrayAsync(ct);
         if (IsPngOrWebp(responseBytes))
@@ -772,7 +731,11 @@ public class NovelAIService : IDisposable
                 return null;
             }
 
-            var entry = archive.Entries[0];
+            var entry = findImageEntry
+                ? archive.Entries.FirstOrDefault(e => e.Name.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ||
+                    e.Name.EndsWith(".webp", StringComparison.OrdinalIgnoreCase))
+                : archive.Entries[0];
+            if (entry == null) return null;
             using var entryStream = entry.Open();
             using var imageStream = new MemoryStream();
             await entryStream.CopyToAsync(imageStream, ct);
@@ -837,11 +800,17 @@ public class NovelAIService : IDisposable
         IProgress<byte[]>? progress = null,
         CancellationToken ct = default)
     {
-        if (string.IsNullOrEmpty(_settings.Settings.ApiToken))
+        if (!_settings.HasApiTokens)
             return (null, L("api.error.token_missing_network"));
 
+        bool streamGeneration = _settings.Settings.StreamGeneration;
         var naiParams = _settings.Settings.InpaintParameters;
-        long seed = naiParams.Seed > 0 ? naiParams.Seed : Random.Shared.Next(1, int.MaxValue);
+        if (!_settings.Settings.UsesCustomApiBaseUrl &&
+            NovelAiAnlasCalculator.PaidBaseCost(naiParams.Model, width, height, naiParams.Steps,
+                sm: false, strength: IsV4PlusModel(naiParams.Model) ? naiParams.InpaintStrength : 1) > NovelAiAnlasCalculator.MaxBaseCost)
+            return (null, Lf("api.error.generation_cost_limit", NovelAiAnlasCalculator.MaxBaseCost));
+
+        object seed = SeedValue.ToRequestValue(SeedValue.Resolve(naiParams.Seed));
         bool isV4Plus = IsV4PlusModel(naiParams.Model);
         bool isV45 = IsV45Model(naiParams.Model);
         string effectivePrompt = ApplyQualityTags(prompt, naiParams.Model, naiParams.QualityToggle);
@@ -849,7 +818,7 @@ public class NovelAIService : IDisposable
 
         var parameters = new Dictionary<string, object?>
         {
-            ["params_version"] = 4,
+            ["params_version"] = 3,
             ["width"] = width,
             ["height"] = height,
             ["scale"] = naiParams.Scale,
@@ -870,8 +839,8 @@ public class NovelAIService : IDisposable
             ["legacy_v3_extend"] = false,
             ["dynamic_thresholding"] = naiParams.CfgRescale > 0,
             ["skip_cfg_above_sigma"] = null,
-            ["strength"] = 1.0,
-            ["noise"] = 0,
+            ["strength"] = isV4Plus ? Math.Clamp(naiParams.InpaintStrength, 0, 1) : 1.0,
+            ["noise"] = isV4Plus ? Math.Clamp(naiParams.InpaintNoise, 0, 1) : 0.0,
             ["qualityToggle"] = naiParams.QualityToggle,
             ["quality_toggle"] = naiParams.QualityToggle,
         };
@@ -883,7 +852,7 @@ public class NovelAIService : IDisposable
         }
 
         if (naiParams.Variety) parameters["variety"] = true;
-        if (_settings.Settings.StreamGeneration) parameters["stream"] = "sse";
+        if (streamGeneration) parameters["stream"] = "sse";
 
         if (naiParams.Sampler == "k_euler_ancestral" && naiParams.Schedule != "native")
         {
@@ -942,7 +911,8 @@ public class NovelAIService : IDisposable
         }
         else
         {
-            parameters["sm"] = naiParams.Sm;
+            // SMEA is unsupported for image-based requests.
+            parameters["sm"] = false;
             parameters["sm_dyn"] = false;
         }
 
@@ -966,24 +936,23 @@ public class NovelAIService : IDisposable
 
         try
         {
-            var client = GetGenerationClient();
-            client.DefaultRequestHeaders.Accept.Clear();
-            if (_settings.Settings.StreamGeneration)
-                client.DefaultRequestHeaders.Accept.Add(
-                    new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("text/event-stream"));
-
             var json = JsonSerializer.Serialize(payload, JsonOptions);
             var content = new StringContent(json, Encoding.UTF8, "application/json");
             var endpoints = GetApiEndpoints();
-            var url = _settings.Settings.StreamGeneration ? endpoints.GenerateStreamUrl : endpoints.GenerateUrl;
+            var url = streamGeneration ? endpoints.GenerateStreamUrl : endpoints.GenerateUrl;
+            var account = await SelectAccountAsync(ApiRequestCost.Image(naiParams.Model, width, height, naiParams.Steps,
+                    strength: IsV4PlusModel(naiParams.Model) ? naiParams.InpaintStrength : 1,
+                    referenceAnlas: GenerationReferenceAnlas(naiParams.Model, vibeTransfers, preciseReferences)), ct);
+            using var generationLease = await AcquireGenerationLeaseAsync(account, ct);
             using var requestTimeoutCts = CreateRequestTimeoutTokenSource(ImageGenerationRequestTimeout, ct);
             var requestCt = requestTimeoutCts.Token;
-            using var response = _settings.Settings.StreamGeneration
-                ? await client.SendAsync(
-                    new HttpRequestMessage(HttpMethod.Post, url) { Content = content },
-                    HttpCompletionOption.ResponseHeadersRead,
-                    requestCt)
-                : await client.PostAsync(url, content, requestCt);
+            using var request = new HttpRequestMessage(HttpMethod.Post, url) { Content = content };
+            if (streamGeneration)
+                request.Headers.Accept.ParseAdd("text/event-stream");
+            using var response = await SendAccountRequestAsync(request,
+                account,
+                streamGeneration ? HttpCompletionOption.ResponseHeadersRead : HttpCompletionOption.ResponseContentRead,
+                requestCt);
 
             if (!response.IsSuccessStatusCode)
             {
@@ -993,7 +962,7 @@ public class NovelAIService : IDisposable
                 return (null, Lf("api.error.status", (int)response.StatusCode, errorText));
             }
 
-            byte[]? imageBytes = _settings.Settings.StreamGeneration
+            byte[]? imageBytes = streamGeneration
                 ? await ReadGeneratedImageStreamAsync(response.Content, progress, requestCt)
                 : await ReadGeneratedImageBytesAsync(response.Content, requestCt);
             if (imageBytes == null)
@@ -1005,6 +974,7 @@ public class NovelAIService : IDisposable
 
             progress?.Report(imageBytes);
             stopwatch.Stop();
+            generationLease.Completed = true;
             WriteRequestLog("Inpaint generation", payload, stopwatch.ElapsedMilliseconds, response, imageBytes: imageBytes);
             return (imageBytes, null);
         }
@@ -1012,7 +982,7 @@ public class NovelAIService : IDisposable
         {
             stopwatch.Stop();
             WriteRequestLog("Inpaint generation", payload, stopwatch.ElapsedMilliseconds, exception: ex);
-            return (null, GetCancellationError(ct, ImageGenerationRequestTimeout));
+            return (null, GetCancellationError(ct, DefaultHttpClientTimeout));
         }
         catch (HttpRequestException ex)
         {
@@ -1033,8 +1003,8 @@ public class NovelAIService : IDisposable
 
     internal static string PrepareEnhancedImageBase64(byte[] imageBytes, int width, int height)
     {
-        if (width <= 0 || height <= 0)
-            throw new ArgumentOutOfRangeException(nameof(width), "Enhance dimensions must be positive.");
+        if (width <= 0 || height <= 0 || (long)width * height > EnhanceRules.MaxPixels)
+            throw new ArgumentOutOfRangeException(nameof(width), "Enhance dimensions exceed the supported pixel range.");
 
         using var source = SKBitmap.Decode(imageBytes)
             ?? throw new InvalidDataException("Unable to decode the source image for Enhance.");
@@ -1045,8 +1015,7 @@ public class NovelAIService : IDisposable
                 ?? throw new InvalidDataException("Unable to resize the source image for Enhance.");
         using var pixmap = (resized ?? source).PeekPixels();
         using var stream = new SKDynamicMemoryWStream();
-        if (!pixmap.Encode(stream,
-            new SKWebpEncoderOptions(SKWebpEncoderCompression.Lossless, 75)))
+        if (!pixmap.Encode(stream, new SKWebpEncoderOptions(SKWebpEncoderCompression.Lossless, 75)))
             throw new InvalidDataException("Unable to encode the source image for Enhance.");
         using var encoded = stream.DetachAsData();
         return Convert.ToBase64String(encoded.ToArray());
@@ -1058,9 +1027,7 @@ public class NovelAIService : IDisposable
             return prompt;
         const string hint = ", -2::upscaled, blurry::,";
         int textIndex = prompt.LastIndexOf("Text:", StringComparison.OrdinalIgnoreCase);
-        return textIndex >= 0
-            ? prompt.Insert(textIndex, hint + " ")
-            : prompt + hint;
+        return textIndex >= 0 ? prompt.Insert(textIndex, hint + " ") : prompt + hint;
     }
 
     public async Task<(byte[]? ImageBytes, string? Error)> ImageToImageAsync(
@@ -1073,26 +1040,38 @@ public class NovelAIService : IDisposable
         IProgress<byte[]>? progress = null,
         CancellationToken ct = default,
         NAIParameters? parametersOverride = null,
-        Action<string>? accountSelected = null,
-        bool upscaledEnhance = false,
-        bool isEnhance = false)
+        bool isEnhance = false,
+        bool upscaledEnhance = false)
     {
-        if (string.IsNullOrEmpty(_settings.Settings.ApiToken))
+        if (!_settings.HasApiTokens)
             return (null, L("api.error.token_missing_network"));
 
+        bool streamGeneration = _settings.Settings.StreamGeneration;
         var naiParams = parametersOverride ?? _settings.Settings.I2IDenoiseParameters;
-        long seed = naiParams.Seed > 0 ? naiParams.Seed : Random.Shared.Next(1, int.MaxValue);
+        if ((isEnhance && (width <= 0 || height <= 0 || (long)width * height > EnhanceRules.MaxPixels)) ||
+            (upscaledEnhance && (!isEnhance || !EnhanceRules.CanUseMax(naiParams.Model, width, height))))
+            return (null, L("enhance.size_limit"));
+
+        var pricedSize = upscaledEnhance
+            ? EnhanceRules.GetOutputDimensions(width, height, 1.0, useMax: true)
+            : (Width: width, Height: height);
+        if (!_settings.Settings.UsesCustomApiBaseUrl &&
+            NovelAiAnlasCalculator.PaidBaseCost(naiParams.Model, pricedSize.Width, pricedSize.Height, naiParams.Steps,
+                sm: false, strength: naiParams.DenoiseStrength) > NovelAiAnlasCalculator.MaxBaseCost)
+            return (null, Lf("api.error.generation_cost_limit", NovelAiAnlasCalculator.MaxBaseCost));
+
+        string resolvedSeed = SeedValue.Resolve(naiParams.Seed);
+        object seed = SeedValue.ToRequestValue(resolvedSeed);
         bool isV4Plus = IsV4PlusModel(naiParams.Model);
         bool isV45 = IsV45Model(naiParams.Model);
         string effectivePrompt = ApplyQualityTags(prompt, naiParams.Model, naiParams.QualityToggle);
-        if (isEnhance && !upscaledEnhance &&
-            (IsV45Model(naiParams.Model) || IsV5Model(naiParams.Model)))
+        if (isEnhance && !upscaledEnhance && (isV45 || IsV5Model(naiParams.Model)))
             effectivePrompt = AddEnhancePromptHint(effectivePrompt);
         string effectiveNegativePrompt = ApplyUcPreset(negativePrompt, naiParams.Model, naiParams.UcPreset);
 
         var parameters = new Dictionary<string, object?>
         {
-            ["params_version"] = 4,
+            ["params_version"] = 3,
             ["width"] = width,
             ["height"] = height,
             ["scale"] = naiParams.Scale,
@@ -1101,7 +1080,6 @@ public class NovelAIService : IDisposable
             ["n_samples"] = 1,
             ["seed"] = seed,
             ["image"] = imageBase64,
-            ["extra_noise_seed"] = seed - 1,
             ["noise_schedule"] = naiParams.Schedule,
             ["uc"] = effectiveNegativePrompt,
             ["negative_prompt"] = effectiveNegativePrompt,
@@ -1110,10 +1088,6 @@ public class NovelAIService : IDisposable
             ["cfg_rescale"] = naiParams.CfgRescale,
             ["legacy"] = false,
             ["legacy_v3_extend"] = false,
-            ["add_original_image"] = true,
-            ["color_correct"] = false,
-            ["sm"] = false,
-            ["sm_dyn"] = false,
             ["dynamic_thresholding"] = naiParams.CfgRescale > 0,
             ["skip_cfg_above_sigma"] = null,
             ["strength"] = Math.Clamp(naiParams.DenoiseStrength, 0, 1),
@@ -1121,7 +1095,19 @@ public class NovelAIService : IDisposable
             ["qualityToggle"] = naiParams.QualityToggle,
             ["quality_toggle"] = naiParams.QualityToggle,
         };
-        if (upscaledEnhance) parameters["upscaled_enhance"] = true;
+        if (isEnhance)
+        {
+            parameters["params_version"] = 4;
+            parameters["add_original_image"] = true;
+            parameters["color_correct"] = false;
+            parameters["sm"] = false;
+            parameters["sm_dyn"] = false;
+            if (BigInteger.TryParse(resolvedSeed, NumberStyles.AllowLeadingSign,
+                CultureInfo.InvariantCulture, out var numericSeed))
+                parameters["extra_noise_seed"] = SeedValue.ToRequestValue(
+                    (numericSeed - 1).ToString(CultureInfo.InvariantCulture));
+            if (upscaledEnhance) parameters["upscaled_enhance"] = true;
+        }
         if (IsV5Model(naiParams.Model))
         {
             parameters["tag_hint_transparent_background"] = naiParams.TagHintTransparentBackground;
@@ -1130,7 +1116,7 @@ public class NovelAIService : IDisposable
         }
 
         if (naiParams.Variety) parameters["variety"] = true;
-        if (_settings.Settings.StreamGeneration) parameters["stream"] = "sse";
+        if (streamGeneration) parameters["stream"] = "sse";
 
         if (naiParams.Sampler == "k_euler_ancestral" && naiParams.Schedule != "native")
         {
@@ -1184,11 +1170,12 @@ public class NovelAIService : IDisposable
                 },
                 ["use_coords"] = useCoords,
                 ["use_order"] = false,
-                ["legacy_uc"] = !isV45 && !IsV5Model(naiParams.Model),
+                ["legacy_uc"] = !isV45 && !(isEnhance && IsV5Model(naiParams.Model)),
             };
         }
         else
         {
+            // SMEA is unsupported for image-based requests.
             parameters["sm"] = false;
             parameters["sm_dyn"] = false;
         }
@@ -1210,33 +1197,26 @@ public class NovelAIService : IDisposable
             ["parameters"] = parameters,
         };
         var stopwatch = Stopwatch.StartNew();
-        SemaphoreSlim? occupiedAccountSlot = null;
 
         try
         {
-            var allocation = await AcquireGenerationAccountAsync(ct);
-            var account = allocation.Account;
-            occupiedAccountSlot = allocation.Slot;
-            accountSelected?.Invoke(account.Label);
-            var client = GetOrCreateClient();
             var json = JsonSerializer.Serialize(payload, JsonOptions);
             var content = new StringContent(json, Encoding.UTF8, "application/json");
             var endpoints = GetApiEndpoints();
-            var url = _settings.Settings.StreamGeneration ? endpoints.GenerateStreamUrl : endpoints.GenerateUrl;
-            using var request = new HttpRequestMessage(HttpMethod.Post, url) { Content = content };
-            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", account.Token);
-            request.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue(
-                _settings.Settings.StreamGeneration ? "text/event-stream" : "application/zip"));
-            // Use the same 5-minute deadline for generation and Enhance, including
-            // reading a streaming response body. Caller cancellation remains immediate.
+            var url = streamGeneration ? endpoints.GenerateStreamUrl : endpoints.GenerateUrl;
+            var account = await SelectAccountAsync(ApiRequestCost.Image(naiParams.Model, pricedSize.Width, pricedSize.Height, naiParams.Steps,
+                    strength: naiParams.DenoiseStrength,
+                    referenceAnlas: GenerationReferenceAnlas(naiParams.Model, vibeTransfers, preciseReferences)), ct);
+            using var generationLease = await AcquireGenerationLeaseAsync(account, ct);
             using var requestTimeoutCts = CreateRequestTimeoutTokenSource(ImageGenerationRequestTimeout, ct);
             var requestCt = requestTimeoutCts.Token;
-            using var response = _settings.Settings.StreamGeneration
-                ? await client.SendAsync(
-                    request,
-                    HttpCompletionOption.ResponseHeadersRead,
-                    requestCt)
-                : await client.SendAsync(request, requestCt);
+            using var request = new HttpRequestMessage(HttpMethod.Post, url) { Content = content };
+            if (streamGeneration)
+                request.Headers.Accept.ParseAdd("text/event-stream");
+            using var response = await SendAccountRequestAsync(request,
+                account,
+                streamGeneration ? HttpCompletionOption.ResponseHeadersRead : HttpCompletionOption.ResponseContentRead,
+                requestCt);
 
             if (!response.IsSuccessStatusCode)
             {
@@ -1246,7 +1226,7 @@ public class NovelAIService : IDisposable
                 return (null, Lf("api.error.status", (int)response.StatusCode, errorText));
             }
 
-            byte[]? imageBytes = _settings.Settings.StreamGeneration
+            byte[]? imageBytes = streamGeneration
                 ? await ReadGeneratedImageStreamAsync(response.Content, progress, requestCt)
                 : await ReadGeneratedImageBytesAsync(response.Content, requestCt);
             if (imageBytes == null)
@@ -1258,6 +1238,7 @@ public class NovelAIService : IDisposable
 
             progress?.Report(imageBytes);
             stopwatch.Stop();
+            generationLease.Completed = true;
             WriteRequestLog("Image-to-image generation", payload, stopwatch.ElapsedMilliseconds, response, imageBytes: imageBytes);
             return (imageBytes, null);
         }
@@ -1265,7 +1246,7 @@ public class NovelAIService : IDisposable
         {
             stopwatch.Stop();
             WriteRequestLog("Image-to-image generation", payload, stopwatch.ElapsedMilliseconds, exception: ex);
-            return (null, GetCancellationError(ct, ImageGenerationRequestTimeout));
+            return (null, GetCancellationError(ct, DefaultHttpClientTimeout));
         }
         catch (HttpRequestException ex)
         {
@@ -1281,92 +1262,6 @@ public class NovelAIService : IDisposable
             WriteRequestLog("Image-to-image generation", payload, stopwatch.ElapsedMilliseconds, exception: ex);
             return (null, Lf("api.error.request_failed", ex.Message));
         }
-        finally
-        {
-            occupiedAccountSlot?.Release();
-        }
-    }
-
-    public async Task<(byte[]? ImageBytes, string? Error)> UpscaleImageAsync(
-        string imageBase64,
-        int width,
-        int height,
-        int scale,
-        Action<string>? accountSelected = null,
-        CancellationToken ct = default)
-    {
-        if (string.IsNullOrEmpty(_settings.Settings.ApiToken))
-            return (null, L("api.error.token_missing_network"));
-        if (width <= 0 || height <= 0 || width > 1024 || height > 1024)
-            return (null, "NovelAI 官方超分仅接受宽、高不超过 1024 像素的图片。");
-
-        scale = scale == 2 ? 2 : 4;
-        var payload = new Dictionary<string, object>
-        {
-            ["image"] = imageBase64,
-            ["width"] = width,
-            ["height"] = height,
-            ["scale"] = scale,
-        };
-        var stopwatch = Stopwatch.StartNew();
-        SemaphoreSlim? occupiedAccountSlot = null;
-
-        try
-        {
-            var allocation = await AcquireGenerationAccountAsync(ct);
-            var account = allocation.Account;
-            occupiedAccountSlot = allocation.Slot;
-            accountSelected?.Invoke(account.Label);
-
-            var client = GetOrCreateClient();
-            var json = JsonSerializer.Serialize(payload, JsonOptions);
-            using var request = new HttpRequestMessage(HttpMethod.Post, OfficialUpscaleUrl)
-            {
-                Content = new StringContent(json, Encoding.UTF8, "application/json"),
-            };
-            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", account.Token);
-            request.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("application/zip"));
-
-            using var requestTimeoutCts = CreateRequestTimeoutTokenSource(OfficialUpscaleRequestTimeout, ct);
-            var requestCt = requestTimeoutCts.Token;
-            using var response = await client.SendAsync(request, requestCt);
-            if (!response.IsSuccessStatusCode)
-            {
-                string errorText = await response.Content.ReadAsStringAsync(requestCt);
-                stopwatch.Stop();
-                WriteRequestLog("NovelAI upscale", payload, stopwatch.ElapsedMilliseconds, response, errorText);
-                return (null, Lf("api.error.status", (int)response.StatusCode, errorText));
-            }
-
-            byte[]? imageBytes = await ReadGeneratedImageBytesAsync(response.Content, requestCt);
-            stopwatch.Stop();
-            WriteRequestLog("NovelAI upscale", payload, stopwatch.ElapsedMilliseconds, response, imageBytes: imageBytes);
-            return imageBytes == null
-                ? (null, L("api.error.empty_zip"))
-                : (imageBytes, null);
-        }
-        catch (OperationCanceledException ex)
-        {
-            stopwatch.Stop();
-            WriteRequestLog("NovelAI upscale", payload, stopwatch.ElapsedMilliseconds, exception: ex);
-            return (null, GetCancellationError(ct, OfficialUpscaleRequestTimeout));
-        }
-        catch (HttpRequestException ex)
-        {
-            stopwatch.Stop();
-            WriteRequestLog("NovelAI upscale", payload, stopwatch.ElapsedMilliseconds, exception: ex);
-            return (null, Lf("api.error.network_failed", ex.Message));
-        }
-        catch (Exception ex)
-        {
-            stopwatch.Stop();
-            WriteRequestLog("NovelAI upscale", payload, stopwatch.ElapsedMilliseconds, exception: ex);
-            return (null, Lf("api.error.request_failed", ex.Message));
-        }
-        finally
-        {
-            occupiedAccountSlot?.Release();
-        }
     }
 
     public async Task<(byte[]? ImageBytes, string? Error)> GenerateAsync(
@@ -1376,18 +1271,22 @@ public class NovelAIService : IDisposable
         List<VibeTransferInfo>? vibeTransfers = null,
         List<PreciseReferenceInfo>? preciseReferences = null,
         IProgress<byte[]>? progress = null,
-        CancellationToken ct = default,
-        NAIParameters? parametersOverride = null,
-        Action<string>? accountSelected = null)
+        CancellationToken ct = default, NAIParameters? parametersOverride = null)
     {
         LastGenerationErrorStatusCode = null;
 
-        if (string.IsNullOrEmpty(_settings.Settings.ApiToken))
+        if (!_settings.HasApiTokens)
             return (null, L("api.error.token_missing_network_api"));
 
+        bool streamGeneration = _settings.Settings.StreamGeneration;
         var naiParams = parametersOverride ?? _settings.Settings.GenParameters;
         string model = naiParams.Model;
-        long seed = naiParams.Seed > 0 ? naiParams.Seed : Random.Shared.Next(1, int.MaxValue);
+        if (!_settings.Settings.UsesCustomApiBaseUrl &&
+            NovelAiAnlasCalculator.PaidBaseCost(naiParams.Model, width, height, naiParams.Steps,
+                sm: naiParams.Sm, strength: 1) > NovelAiAnlasCalculator.MaxBaseCost)
+            return (null, Lf("api.error.generation_cost_limit", NovelAiAnlasCalculator.MaxBaseCost));
+
+        object seed = SeedValue.ToRequestValue(SeedValue.Resolve(naiParams.Seed));
         bool isV4Plus = IsV4PlusModel(model);
         bool isV45 = IsV45Model(model);
         string effectivePrompt = ApplyQualityTags(prompt, model, naiParams.QualityToggle);
@@ -1395,7 +1294,7 @@ public class NovelAIService : IDisposable
 
         var parameters = new Dictionary<string, object?>
         {
-            ["params_version"] = 4,
+            ["params_version"] = 3,
             ["width"] = width,
             ["height"] = height,
             ["scale"] = naiParams.Scale,
@@ -1424,7 +1323,7 @@ public class NovelAIService : IDisposable
         }
 
         if (naiParams.Variety) parameters["variety"] = true;
-        if (_settings.Settings.StreamGeneration) parameters["stream"] = "sse";
+        if (streamGeneration) parameters["stream"] = "sse";
 
         if (naiParams.Sampler == "k_euler_ancestral" && naiParams.Schedule != "native")
         {
@@ -1504,31 +1403,25 @@ public class NovelAIService : IDisposable
             ["parameters"] = parameters,
         };
         var stopwatch = Stopwatch.StartNew();
-        SemaphoreSlim? occupiedAccountSlot = null;
 
         try
         {
-            var allocation = await AcquireGenerationAccountAsync(ct);
-            var account = allocation.Account;
-            occupiedAccountSlot = allocation.Slot;
-            accountSelected?.Invoke(account.Label);
-            var client = GetOrCreateClient();
             var json = JsonSerializer.Serialize(payload, JsonOptions);
             var content = new StringContent(json, Encoding.UTF8, "application/json");
             var endpoints = GetApiEndpoints();
-            var url = _settings.Settings.StreamGeneration ? endpoints.GenerateStreamUrl : endpoints.GenerateUrl;
-            using var request = new HttpRequestMessage(HttpMethod.Post, url) { Content = content };
-            request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", account.Token);
-            request.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue(
-                _settings.Settings.StreamGeneration ? "text/event-stream" : "application/zip"));
+            var url = streamGeneration ? endpoints.GenerateStreamUrl : endpoints.GenerateUrl;
+            var account = await SelectAccountAsync(ApiRequestCost.Image(model, width, height, naiParams.Steps, sm: naiParams.Sm,
+                    referenceAnlas: GenerationReferenceAnlas(model, vibeTransfers, preciseReferences)), ct);
+            using var generationLease = await AcquireGenerationLeaseAsync(account, ct);
             using var requestTimeoutCts = CreateRequestTimeoutTokenSource(ImageGenerationRequestTimeout, ct);
             var requestCt = requestTimeoutCts.Token;
-            using var response = _settings.Settings.StreamGeneration
-                ? await client.SendAsync(
-                    request,
-                    HttpCompletionOption.ResponseHeadersRead,
-                    requestCt)
-                : await client.SendAsync(request, requestCt);
+            using var request = new HttpRequestMessage(HttpMethod.Post, url) { Content = content };
+            if (streamGeneration)
+                request.Headers.Accept.ParseAdd("text/event-stream");
+            using var response = await SendAccountRequestAsync(request,
+                account,
+                streamGeneration ? HttpCompletionOption.ResponseHeadersRead : HttpCompletionOption.ResponseContentRead,
+                requestCt);
 
             if (!response.IsSuccessStatusCode)
             {
@@ -1539,7 +1432,7 @@ public class NovelAIService : IDisposable
                 return (null, Lf("api.error.status", (int)response.StatusCode, errorText));
             }
 
-            byte[]? imageBytes = _settings.Settings.StreamGeneration
+            byte[]? imageBytes = streamGeneration
                 ? await ReadGeneratedImageStreamAsync(response.Content, progress, requestCt)
                 : await ReadGeneratedImageBytesAsync(response.Content, requestCt);
 
@@ -1552,6 +1445,7 @@ public class NovelAIService : IDisposable
 
             progress?.Report(imageBytes);
             stopwatch.Stop();
+            generationLease.Completed = true;
             WriteRequestLog("Image generation", payload, stopwatch.ElapsedMilliseconds, response, imageBytes: imageBytes);
             return (imageBytes, null);
         }
@@ -1559,7 +1453,7 @@ public class NovelAIService : IDisposable
         {
             stopwatch.Stop();
             WriteRequestLog("Image generation", payload, stopwatch.ElapsedMilliseconds, exception: ex);
-            return (null, GetCancellationError(ct, ImageGenerationRequestTimeout));
+            return (null, GetCancellationError(ct, DefaultHttpClientTimeout));
         }
         catch (HttpRequestException ex)
         {
@@ -1575,10 +1469,6 @@ public class NovelAIService : IDisposable
             stopwatch.Stop();
             WriteRequestLog("Image generation", payload, stopwatch.ElapsedMilliseconds, exception: ex);
             return (null, Lf("api.error.request_failed", ex.Message));
-        }
-        finally
-        {
-            occupiedAccountSlot?.Release();
         }
     }
 
@@ -1633,7 +1523,7 @@ public class NovelAIService : IDisposable
         string imageBase64, string model, double informationExtracted,
         CancellationToken ct = default)
     {
-        if (string.IsNullOrEmpty(_settings.Settings.ApiToken))
+        if (!_settings.HasApiTokens)
             return (null, L("api.error.token_missing_network_api"));
 
         var payload = new Dictionary<string, object>
@@ -1649,13 +1539,13 @@ public class NovelAIService : IDisposable
 
         try
         {
-            var client = GetOrCreateClient();
-            client.DefaultRequestHeaders.Accept.Clear();
-
             var json = JsonSerializer.Serialize(payload, JsonOptions);
             var content = new StringContent(json, Encoding.UTF8, "application/json");
             var endpoints = GetApiEndpoints();
-            var response = await client.PostAsync(endpoints.EncodeVibeUrl, content, ct);
+            using var request = new HttpRequestMessage(HttpMethod.Post, endpoints.EncodeVibeUrl) { Content = content };
+            var account = await SelectAccountAsync(new ApiRequestCost(false, 2), ct);
+            using var response = await SendAccountRequestAsync(request, account,
+                HttpCompletionOption.ResponseContentRead, ct);
 
             if (!response.IsSuccessStatusCode)
             {
@@ -1734,7 +1624,7 @@ public class NovelAIService : IDisposable
     public async Task<(string? Text, string? Error)> GeneratePromptTextAsync(
         string instruction, string model, CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(_settings.Settings.ApiToken))
+        if (!_settings.HasApiTokens)
             return (null, L("api.error.token_missing_network_api"));
 
         var messages = new[]
@@ -1754,17 +1644,16 @@ public class NovelAIService : IDisposable
 
         try
         {
-            var client = GetOrCreateClient();
-            client.DefaultRequestHeaders.Accept.Clear();
-            client.DefaultRequestHeaders.Accept.Add(
-                new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("text/event-stream"));
-
             var json = JsonSerializer.Serialize(payload, JsonOptions);
             var content = new StringContent(json, Encoding.UTF8, "application/json");
 
             var endpoints = GetApiEndpoints();
             using var request = new HttpRequestMessage(HttpMethod.Post, endpoints.TextChatCompletionUrl) { Content = content };
-            var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+            request.Headers.Accept.ParseAdd("text/event-stream");
+            var account = await SelectAccountAsync(
+                new ApiRequestCost(false, 0, RequiresSubscription: true, RequiresOpus: model == "xialong-v1"), ct);
+            using var response = await SendAccountRequestAsync(request, account,
+                HttpCompletionOption.ResponseHeadersRead, ct);
 
             if (!response.IsSuccessStatusCode)
             {

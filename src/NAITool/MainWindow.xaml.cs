@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Text;
@@ -36,7 +36,7 @@ using System.Runtime.InteropServices.WindowsRuntime;
 
 namespace NAITool;
 
-public enum AppMode { ImageGeneration, I2I, Upscale, Effects, Inspect }
+public enum AppMode { ImageGeneration, I2I, Upscale, Effects, Inspect, Gallery }
 public enum I2IEditMode { Inpaint, Denoise }
 public enum PromptWeightFormat { StableDiffusion, NaiClassic, NaiNumeric }
 public enum PromptGeneratorOutputMode { BooruTags, BooruTagsWithNaturalLanguage, NaturalLanguage }
@@ -120,19 +120,12 @@ public sealed partial class MainWindow : Window
     // ═══ 角色提示词（生图与重绘独立） ═══
     private readonly List<CharacterEntry> _genCharacters = new();
     private readonly List<CharacterEntry> _i2iCharacters = new();
-    private const int MaxCharacters = 6;
     private readonly List<PromptShortcutEntry> _promptShortcuts = new();
 
     // ═══ 生成 ═══
     private CancellationTokenSource? _generateCts;
-    private readonly SemaphoreSlim _generationSlots = new(2, 2);
-    private int _activeGenerationCount;
-    private int _accountAActiveCount;
-    private int _accountBActiveCount;
-    private int _accountACompletedCount;
-    private int _accountBCompletedCount;
     private byte[]? _lastGeneratedImageBytes;
-    private long _lastUsedSeed;
+    private string? _lastUsedSeed;
     private int _customWidth = 832;
     private int _customHeight = 1216;
     private bool _isUpdatingMaxSize;
@@ -143,7 +136,7 @@ public sealed partial class MainWindow : Window
     private ComboBox _advCboSampler = null!;
     private ComboBox _advCboSchedule = null!;
     private NumberBox _advNbSteps = null!;
-    private NumberBox _advNbSeed = null!;
+    private SeedInput _advNbSeed = null!;
     private NumberBox _advNbScale = null!;
     private Slider _advSliderCfgRescale = null!;
     private TextBlock _advTxtCfgRescale = null!;
@@ -173,11 +166,8 @@ public sealed partial class MainWindow : Window
     private CancellationTokenSource? _continuousGenCts;
     private int _continuousGenRemaining;
     private bool _continuousStopRequested;
-    private int? _anlasBalance;
-    private int? _v5UsagePercent;
-    private int? _v5UsageTimeUntilNextPercentSeconds;
-    private int? _accountBAnlasBalance;
-    private int? _accountBV5UsagePercent;
+    private long? _anlasBalance;
+    private long? _v5UsagePercent;
     private Flyout? _quotaSummaryFlyout;
     private TextBlock? _quotaSummaryAnlasLabel;
     private TextBlock? _quotaSummaryAnlasText;
@@ -188,7 +178,6 @@ public sealed partial class MainWindow : Window
     private ProgressBar? _quotaSummaryV5UsageProgress;
     private TextBlock? _quotaSummaryV5UsageEstimateText;
     private TextBlock? _quotaSummaryV5UsageRecoveryText;
-    private bool _isOpusSubscriber;
     private bool _hasActiveSubscription;
     private bool _anlasRefreshRunning;
     private bool _anlasRefreshPending;
@@ -238,7 +227,7 @@ public sealed partial class MainWindow : Window
     private string? _inspectImagePath;
     private bool _inspectRawModified;
     private MenuBarItem? _menuTools;
-    private InspectPrimaryAction _inspectPrimaryAction = InspectPrimaryAction.SendMetadata;
+    private bool _inspectInferenceRunning;
 
     // ═══ 效果模式 ═══
     private readonly List<EffectEntry> _effects = new();
@@ -274,34 +263,6 @@ public sealed partial class MainWindow : Window
     private bool _upscaleRunning;
     private UpscaleService? _upscaleService;
 
-    // ═══ 历史记录 ═══
-    private readonly List<string> _historyFiles = new();
-    private readonly Dictionary<string, List<string>> _historyByDate = new();
-    private readonly List<string> _historyAvailableDates = new();
-    private readonly HashSet<string> _historyAvailableDateSet = new();
-    private readonly ObservableCollection<HistoryListItem> _historyListItems = [];
-    private readonly List<HistoryListItem> _historyPendingItems = [];
-    private readonly Dictionary<string, HistoryListItem> _historyFileItemsByPath = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, BitmapImage> _historyThumbnailCache = new(StringComparer.OrdinalIgnoreCase);
-    private readonly LinkedList<string> _historyThumbnailCacheLru = new();
-    private readonly object _historyThumbnailCacheLock = new();
-    private readonly object _historyThumbnailRequestLock = new();
-    private readonly List<HistoryThumbnailQueueEntry> _historyThumbnailQueue = [];
-    private readonly Dictionary<string, List<WeakReference<Image>>> _historyThumbnailWaiters = new(StringComparer.OrdinalIgnoreCase);
-    private readonly HashSet<string> _historyThumbnailQueuedPaths = new(StringComparer.OrdinalIgnoreCase);
-    private readonly HashSet<string> _historyThumbnailInFlightPaths = new(StringComparer.OrdinalIgnoreCase);
-    private readonly HashSet<string> _historyThumbnailRevealPendingPaths = new(StringComparer.OrdinalIgnoreCase);
-    private ScrollViewer? _historyListScrollViewer;
-    private string? _selectedHistoryDate;
-    private const double HistoryThumbnailHeight = 140;
-    private const int HistoryThumbnailCacheLimit = 96;
-    private const int HistoryThumbnailMaxConcurrentLoads = 2;
-    private int _historyItemsVersion;
-    private int _historyPendingSequence;
-    private int _historyThumbnailActiveLoads;
-    private int _historyThumbnailRequestSequence;
-    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _historyDateRefreshTimer;
-    private string _historyTodayDateMarker = DateTime.Now.ToString("yyyy-MM-dd");
     private bool _superDropOverlayVisible;
     private bool _superDropOverlayOpening;
     private bool _superDropWindowRaisedTopmost;
@@ -309,26 +270,13 @@ public sealed partial class MainWindow : Window
     private int _superDropDragVersion;
     private int _superDropBackdropVersion;
 
-    private sealed class HistoryLoadSnapshot
-    {
-        public Dictionary<string, List<string>> ByDate { get; init; } = new();
-        public List<string> AvailableDates { get; init; } = [];
-        public HashSet<string> AvailableDateSet { get; init; } = [];
-    }
-
-    private sealed class HistoryThumbnailQueueEntry
-    {
-        public required string FilePath { get; init; }
-        public required int ItemsVersion { get; init; }
-        public required int Sequence { get; init; }
-        public int Priority { get; set; }
-    }
-
     // ═══ 预览拖拽 ═══
-    private bool _imgDragging;
-    private Point _imgDragStart;
-    private double _imgDragStartH, _imgDragStartV;
+    private readonly PreviewPanState _previewPan = new();
     private ScrollViewer? _imgDragScroller;
+    private UIElement? _imgDragElement;
+    private Pointer? _imgDragPointer;
+    private bool _imgDragUsesMiddleButton;
+    private bool _previewPanFrameQueued;
 
     // ═══ 模型列表 ═══
     private static readonly string[] GenerationModels =
@@ -362,13 +310,6 @@ public sealed partial class MainWindow : Window
     [
         "native", "karras", "exponential", "polyexponential",
     ];
-
-    private enum InspectPrimaryAction
-    {
-        SendMetadata,
-        InferTags,
-        DisabledSend,
-    }
 
     private static string AppRootDir => AppPathResolver.AppRootDir;
     private static string OutputBaseDir => Path.Combine(AppRootDir, "output");
@@ -419,8 +360,14 @@ public sealed partial class MainWindow : Window
         _loc.LanguageChanged += OnAppLanguageChanged;
 
         this.InitializeComponent();
+        _updatingImageRequestParameters = false;
         SetupGenerationPreviewPulse();
-        HistoryListView.ItemsSource = _historyListItems;
+        HistoryListView.ItemsSource = _historyRows;
+        HistoryListView.LayoutUpdated += OnHistoryLayoutUpdated;
+        GalleryImageSizeSlider.Maximum = AppSettings.MaxGalleryThumbnailHeight;
+        GalleryImageSizeSlider.Minimum = AppSettings.MinGalleryThumbnailHeight;
+        GalleryImageSizeSlider.Value = _settings.Settings.GalleryThumbnailHeight;
+        GalleryImageSizeSlider.ValueChanged += OnGalleryImageSizeChanged;
 
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
@@ -433,15 +380,19 @@ public sealed partial class MainWindow : Window
         }
         UpdateWorkspaceModeButtonTitleBarInset();
         SetupCloseConfirmation();
-        this.Activated += (_, _) =>
+        this.Activated += (_, args) =>
         {
+            if (args.WindowActivationState == WindowActivationState.Deactivated)
+                StopPreviewDrag();
             ApplyWindowChrome(this, IsDarkTheme(), null, null);
             UpdateWorkspaceModeButtonTitleBarInset();
         };
         Closed += (_, _) =>
         {
+            StopPreviewDrag();
             CloseAdvancedParamsWindow();
             _historyDateRefreshTimer?.Stop();
+            DisposeHistory();
             ResetGenerationPreviewPulseVisuals();
             _effectsPreviewCts?.Cancel();
             _effectsPreviewCts?.Dispose();
@@ -460,6 +411,8 @@ public sealed partial class MainWindow : Window
         ApplyCachedAccountInfo();
         AutoDetectTaggerModel();
         _naiService = new NovelAIService(_settings);
+        _naiService.GenerationActivityChanged += (account, started, completed) =>
+            DispatcherQueue.TryEnqueue(() => OnLocalGenerationActivity(account, started, completed));
         LoadPromptShortcuts();
         LoadWildcards();
         EnsureDefaultFxPresets();
@@ -495,7 +448,6 @@ public sealed partial class MainWindow : Window
         SetupThumbnailTimer();
 
         PopulateLeftSidebarControls();
-        SetupPromptResizing();
         BtnSplitPrompt.IsChecked = _isSplitPrompt;
         ApplyStaticMenuAndComboTypography();
         CboModel.SelectionChanged += (_, _) => UpdateModelDependentUI();
@@ -505,6 +457,7 @@ public sealed partial class MainWindow : Window
         ApplyLocalization();
         RefreshEffectsPresetCombo();
         SetupPromptContextFlyouts();
+        SetupPromptResizing();
         SetupGenPreviewContextMenu();
         SetupPreviewScrollZoomAndDrag();
         SetupSidebarAdvancedSync();
@@ -512,8 +465,7 @@ public sealed partial class MainWindow : Window
         UpdateBtnGenerateForApiKey();
         if (_settings.ApiTokenDecryptFailed)
             DispatcherQueue.TryEnqueue(() => NotifyApiTokenDecryptFailed());
-        else
-            _ = RefreshAnlasInfoAsync();
+        _ = RefreshAnlasInfoAsync();
 
         _ = LoadTagServiceAsync();
 
@@ -541,6 +493,7 @@ public sealed partial class MainWindow : Window
         RefreshEffectsPanel();
         SetupHistoryDateRefreshTimer();
         RefreshHistoryDatePickerRange();
+        _ = LoadHistoryFavoritesAsync();
         LoadHistoryAsync();
         QueueStartupOobe();
     }
@@ -566,57 +519,12 @@ public sealed partial class MainWindow : Window
 
     private void SetGenerationRequestRunning(bool running)
     {
-        _activeGenerationCount = Math.Max(0, _activeGenerationCount + (running ? 1 : -1));
-        _generateRequestRunning = _activeGenerationCount > 0;
+        _activeLocalGenerationCount = Math.Max(0, _activeLocalGenerationCount + (running ? 1 : -1));
+        _generateRequestRunning = _activeLocalGenerationCount > 0;
         if (_generateRequestRunning && _settings.Settings.EnableGenerationWaitingAnimation)
             StartGenerationPreviewPulse();
         else
             StopGenerationPreviewPulse();
-    }
-
-    private void OnGenerationAccountStarted(string label)
-    {
-        if (label == "账号 B") _accountBActiveCount++;
-        else _accountAActiveCount++;
-        RefreshGenerationAccountStatus();
-    }
-
-    private void OnGenerationAccountFinished(string? label, bool completed)
-    {
-        if (label == "账号 B")
-        {
-            _accountBActiveCount = Math.Max(0, _accountBActiveCount - 1);
-            if (completed) _accountBCompletedCount++;
-        }
-        else if (label == "账号 A")
-        {
-            _accountAActiveCount = Math.Max(0, _accountAActiveCount - 1);
-            if (completed) _accountACompletedCount++;
-        }
-        RefreshGenerationAccountStatus();
-    }
-
-    private void RefreshGenerationAccountStatus()
-    {
-        static string FormatQuota(int? anlas, int? v5Usage) =>
-            $"{(anlas.HasValue ? anlas.Value.ToString("N0") : "--")}◇ · V5 {(v5Usage.HasValue ? $"{Math.Max(v5Usage.Value, 0)}%" : "--%")}";
-
-        bool rotationEnabled = _settings.IsGenerationTokenRotationEnabled;
-        TxtAccountAStatus.Text = $"A：{(_accountAActiveCount > 0 ? "生成中" : "空闲")} · 完成 {_accountACompletedCount} · {FormatQuota(_anlasBalance, _v5UsagePercent)}";
-        TxtAccountBStatus.Text = rotationEnabled
-            ? $"B：{(_accountBActiveCount > 0 ? "生成中" : "空闲")} · 完成 {_accountBCompletedCount} · {FormatQuota(_accountBAnlasBalance, _accountBV5UsagePercent)}"
-            : "B：未启用";
-        BtnSwapGenerationAccountOrder.Visibility = rotationEnabled ? Visibility.Visible : Visibility.Collapsed;
-        TxtGenerationAccountOrder.Text = _settings.NextGenerationAccountIndex == 0
-            ? "切换顺序 · 下次 A→B"
-            : "切换顺序 · 下次 B→A";
-    }
-
-    private void OnSwapGenerationAccountOrder(object sender, RoutedEventArgs e)
-    {
-        int nextIndex = _settings.ToggleNextGenerationAccount();
-        RefreshGenerationAccountStatus();
-        TxtStatus.Text = nextIndex == 0 ? "生成顺序已切换：下次优先账号 A。" : "生成顺序已切换：下次优先账号 B。";
     }
 
     private void StartGenerationPreviewPulse()

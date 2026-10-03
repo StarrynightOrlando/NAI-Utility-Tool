@@ -44,7 +44,6 @@ public sealed partial class MainWindow
         SetSizeInputsSilently(_customWidth, _customHeight);
         SuppressNumberBoxClearButton(NbMaxWidth);
         SuppressNumberBoxClearButton(NbMaxHeight);
-        SuppressNumberBoxClearButton(NbSeed);
         UpdateSizeControlMode();
         UpdateSizeWarningVisuals();
     }
@@ -142,6 +141,19 @@ public sealed partial class MainWindow
         public string NegativePrompt { get; init; } = "";
         public bool QualityMatched { get; init; }
         public int? UcPresetMatched { get; init; }
+    }
+
+    private void ApplyImportedImageModel(ImageMetadata meta, NAIParameters parameters, string[] availableModels)
+    {
+        if (meta.IsModelInference) return;
+        string? model = ImportedImageModel.ResolveForTarget(meta.ModelDisplayName, availableModels);
+        if (model == null) return;
+        parameters.Model = model;
+        if (ReferenceEquals(parameters, CurrentParams))
+        {
+            CboModel.SelectedIndex = Array.IndexOf(availableModels, model);
+            UpdateModelDependentUI();
+        }
     }
 
     private sealed class PromptPresetCandidateMatch
@@ -334,6 +346,7 @@ public sealed partial class MainWindow
     {
         if (ChkVariety == null || CboModel == null) return;
         bool isV3 = IsCurrentModelV3();
+        UpdateImageRequestParameterControls();
         CurrentParams.Sampler = NormalizeSamplerForModel(CurrentParams.Sampler, GetCurrentModelKey());
         CurrentParams.Schedule = NormalizeScheduleForModel(CurrentParams.Schedule, GetCurrentModelKey());
         RecheckVibeTransferCacheState();
@@ -367,7 +380,7 @@ public sealed partial class MainWindow
     private void SyncUIToParams()
     {
         var p = CurrentParams;
-        p.Seed = (long)NbSeed.Value;
+        p.Seed = NbSeed.Value;
         p.Variety = ChkVariety.IsChecked == true;
         p.Model = GetSelectedComboText(CboModel) ?? p.Model;
         p.Sampler = NormalizeSamplerForModel(p.Sampler, p.Model);
@@ -432,8 +445,8 @@ public sealed partial class MainWindow
             ? WildcardWeightFormat.NaiClassic
             : WildcardWeightFormat.NaiNumeric;
 
-    private WildcardExpandContext CreateWildcardContext(long seed, string model) =>
-        new(unchecked((int)seed), GetWildcardWeightFormatForModel(model));
+    private WildcardExpandContext CreateWildcardContext(string seed, string model) =>
+        new(SeedValue.ToWildcardSeed(seed), GetWildcardWeightFormatForModel(model));
 
     private string ExpandPromptFeatures(string text, WildcardExpandContext context, bool isNegativeText = false)
     {
@@ -484,15 +497,16 @@ public sealed partial class MainWindow
     private static void LoadRememberedCharacters(List<CharacterEntry> target, List<RememberedCharacterState>? rememberedCharacters)
     {
         target.Clear();
-        foreach (var item in (rememberedCharacters ?? new List<RememberedCharacterState>()).Take(MaxV5Characters))
+        foreach (var item in (rememberedCharacters ?? new List<RememberedCharacterState>())
+            .Where(x => x != null).Take(CharacterPromptRules.MaxRetainedCount))
         {
             target.Add(new CharacterEntry
             {
                 EditorHeight = NormalizePromptHeight(item.EditorHeight),
                 PositivePrompt = item.PositivePrompt ?? "",
                 NegativePrompt = item.NegativePrompt ?? "",
-                CenterX = Math.Clamp(item.CenterX, 0, 1),
-                CenterY = Math.Clamp(item.CenterY, 0, 1),
+                CenterX = CharacterPromptRules.NormalizeCoordinate(item.CenterX),
+                CenterY = CharacterPromptRules.NormalizeCoordinate(item.CenterY),
                 IsPositiveTab = item.IsPositiveTab,
                 IsCollapsed = item.IsCollapsed,
                 IsDisabled = item.IsDisabled,

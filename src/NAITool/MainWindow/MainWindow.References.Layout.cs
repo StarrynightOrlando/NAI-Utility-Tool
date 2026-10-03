@@ -29,8 +29,7 @@ public sealed partial class MainWindow
         BtnAddCharacter.Visibility = SupportsCharacterFeature()
             ? Visibility.Visible
             : Visibility.Collapsed;
-        BtnAddCharacter.IsEnabled = SupportsCharacterFeature() &&
-            CurrentCharacterEntries.Count < GetMaxCharactersForCurrentModel();
+        BtnAddCharacter.IsEnabled = SupportsCharacterFeature() && CurrentCharacterEntries.Count < GetMaxCharactersForCurrentModel();
 
         BtnAddVibeTransfer.Visibility = SupportsVibeTransferFeature() && ActivePreciseReferenceCount() == 0
             ? Visibility.Visible
@@ -151,16 +150,16 @@ public sealed partial class MainWindow
 
         double availableWidth = Math.Max(0, LeftPanelScrollViewer.ActualWidth - 24);
         var availableSize = new Windows.Foundation.Size(availableWidth, double.PositiveInfinity);
-        double manualHeight = NormalizePromptHeight(_settings.Settings.PromptEditorHeight);
+        double manualHeight = NormalizePromptHeight(_settings.Settings.PromptEditorHeight, 80);
         bool showStyle = StylePromptGrid.Visibility == Visibility.Visible;
         double styleHeight = MeasureVisibleHeight(StylePromptGrid, availableSize);
         PromptAreaGrid.RowSpacing = showStyle ? 6 : 0;
         double styleSpace = styleHeight + PromptAreaGrid.RowSpacing;
-        TxtPrompt.Height = manualHeight > 0 ? Math.Max(80, manualHeight) : double.NaN;
+        TxtPrompt.Height = manualHeight > 0 ? manualHeight : double.NaN;
         PromptAreaGrid.MinHeight = 80 + styleSpace;
         if (manualHeight > 0)
         {
-            PromptAreaGrid.Height = Math.Max(80, manualHeight) + styleSpace;
+            PromptAreaGrid.Height = manualHeight + styleSpace;
             return;
         }
         double modelH = MeasureVisibleHeight(ModelHeaderPanel, availableSize);

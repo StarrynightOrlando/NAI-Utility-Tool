@@ -215,6 +215,11 @@ public sealed partial class MainWindow
 
     private async void SendImageToI2I(byte[] imageBytes, string? sourcePath = null)
     {
+        await SendImageToI2IAsync(imageBytes, sourcePath);
+    }
+
+    private async Task<bool> SendImageToI2IAsync(byte[] imageBytes, string? sourcePath = null, bool importMetadata = true)
+    {
         try
         {
             SaveCurrentPromptToBuffer();
@@ -231,7 +236,7 @@ public sealed partial class MainWindow
             _i2iApplyUndoStack.Clear();
             _i2iApplyRedoStack.Clear();
 
-            var meta = await Task.Run(() => ImageMetadataService.ReadFromBytes(imageBytes));
+            var meta = importMetadata ? await Task.Run(() => ImageMetadataService.ReadFromBytes(imageBytes)) : null;
 
             string sendPos, sendNeg, sendStyle;
             if (meta != null && (meta.IsNaiParsed || meta.IsSdFormat))
@@ -272,9 +277,12 @@ public sealed partial class MainWindow
             int imgW = (int)bitmap.SizeInPixels.Width;
             int imgH = (int)bitmap.SizeInPixels.Height;
 
-            _i2iPositivePrompt = sendPos;
-            _i2iNegativePrompt = sendNeg;
-            _i2iStylePrompt = sendStyle;
+            if (importMetadata)
+            {
+                _i2iPositivePrompt = sendPos;
+                _i2iNegativePrompt = sendNeg;
+                _i2iStylePrompt = sendStyle;
+            }
 
             var importSize = MaskCanvasControl.ResolveImportCanvasSize(
                 imgW, imgH, IsAssetProtectionSizeLimitEnabled());
@@ -290,6 +298,9 @@ public sealed partial class MainWindow
             if (idx >= 0) CboSize.SelectedIndex = idx;
 
             SwitchMode(AppMode.I2I);
+            if (meta != null)
+                ApplyImportedImageModel(meta, CurrentParams,
+                    _i2iEditMode == I2IEditMode.Denoise ? GenerationModels : I2IModels);
             MaskCanvas.InitializeCanvas(canvasW, canvasH);
             string? reloadPath = !string.IsNullOrWhiteSpace(sourcePath) && File.Exists(sourcePath)
                 ? sourcePath
@@ -302,8 +313,13 @@ public sealed partial class MainWindow
             TxtStatus.Text = sizeApplied
                 ? Lf("i2i.sent_with_synced_size", imgW, imgH)
                 : Lf("i2i.sent_with_canvas_size", imgW, imgH, canvasW, canvasH);
+            return true;
         }
-        catch (Exception ex) { TxtStatus.Text = Lf("i2i.send_failed", ex.Message); }
+        catch (Exception ex)
+        {
+            TxtStatus.Text = Lf("i2i.send_failed", ex.Message);
+            return false;
+        }
     }
 
     // ═══════════════════════════════════════════════════════════
@@ -332,7 +348,7 @@ public sealed partial class MainWindow
         UpdateBtnGenerateForApiKey();
         TxtStatus.Text = L("generate.status.generating");
         var ip = _settings.Settings.InpaintParameters;
-        long restoreSeed = ip.Seed;
+        string restoreSeed = ip.Seed;
 
         try
         {
@@ -354,10 +370,10 @@ public sealed partial class MainWindow
                 return false;
             }
 
-            long actualSeed;
+            string actualSeed;
             while (true)
             {
-                actualSeed = (!forceRandomSeed && ip.Seed > 0) ? ip.Seed : Random.Shared.Next(1, int.MaxValue);
+                actualSeed = SeedValue.Resolve(ip.Seed, forceRandomSeed);
                 ip.Seed = actualSeed;
                 var wildcardContext = CreateWildcardContext(actualSeed, ip.Model);
                 var (prompt, negPrompt) = GetPrompts(wildcardContext);
@@ -389,7 +405,7 @@ public sealed partial class MainWindow
                     return false;
                 if (duplicateDecision == DuplicateGenerationDecision.ProceedWithRandomSeed)
                 {
-                    restoreSeed = 0;
+                    restoreSeed = "0";
                     forceRandomSeed = true;
                     continue;
                 }
@@ -552,7 +568,7 @@ public sealed partial class MainWindow
         UpdateBtnGenerateForApiKey();
         TxtStatus.Text = L("generate.status.generating");
         var dp = _settings.Settings.I2IDenoiseParameters;
-        long restoreSeed = dp.Seed;
+        string restoreSeed = dp.Seed;
 
         try
         {
@@ -572,10 +588,10 @@ public sealed partial class MainWindow
                 return false;
             }
 
-            long actualSeed;
+            string actualSeed;
             while (true)
             {
-                actualSeed = (!forceRandomSeed && dp.Seed > 0) ? dp.Seed : Random.Shared.Next(1, int.MaxValue);
+                actualSeed = SeedValue.Resolve(dp.Seed, forceRandomSeed);
                 dp.Seed = actualSeed;
                 var wildcardContext = CreateWildcardContext(actualSeed, dp.Model);
                 var (prompt, negPrompt) = GetPrompts(wildcardContext);
@@ -607,7 +623,7 @@ public sealed partial class MainWindow
                     return false;
                 if (duplicateDecision == DuplicateGenerationDecision.ProceedWithRandomSeed)
                 {
-                    restoreSeed = 0;
+                    restoreSeed = "0";
                     forceRandomSeed = true;
                     continue;
                 }
@@ -808,7 +824,7 @@ public sealed partial class MainWindow
         var ip = editMode == I2IEditMode.Denoise
             ? _settings.Settings.I2IDenoiseParameters
             : _settings.Settings.InpaintParameters;
-        long restoreSeed = ip.Seed;
+        string restoreSeed = ip.Seed;
 
         try
         {
@@ -830,10 +846,10 @@ public sealed partial class MainWindow
                 return false;
             }
 
-            long actualSeed;
+            string actualSeed;
             while (true)
             {
-                actualSeed = (!forceRandomSeed && ip.Seed > 0) ? ip.Seed : Random.Shared.Next(1, int.MaxValue);
+                actualSeed = SeedValue.Resolve(ip.Seed, forceRandomSeed);
                 ip.Seed = actualSeed;
                 var wildcardContext = CreateWildcardContext(actualSeed, ip.Model);
                 var (prompt, negPrompt) = GetPrompts(wildcardContext);
@@ -865,7 +881,7 @@ public sealed partial class MainWindow
                     return false;
                 if (duplicateDecision == DuplicateGenerationDecision.ProceedWithRandomSeed)
                 {
-                    restoreSeed = 0;
+                    restoreSeed = "0";
                     forceRandomSeed = true;
                     continue;
                 }
@@ -905,9 +921,9 @@ public sealed partial class MainWindow
 
     private async void OnRedoGenerate(object sender, RoutedEventArgs e)
     {
-        if (string.IsNullOrEmpty(_settings.Settings.ApiToken))
+        if (!_settings.HasApiTokens)
         {
-            OnNetworkSettings(sender, e);
+            OnApiSettings(sender, e);
             return;
         }
 

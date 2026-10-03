@@ -310,6 +310,7 @@ public sealed partial class MainWindow
     private void UpdateDynamicMenuStates()
     {
         UpdateToolMenuStates();
+        RefreshSizePresetMenuStates();
         if (MenuEdit == null) return;
 
         if (_currentMode == AppMode.ImageGeneration)

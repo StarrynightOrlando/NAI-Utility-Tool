@@ -1,5 +1,4 @@
 using System;
-using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
@@ -13,14 +12,16 @@ namespace NAITool.Services;
 
 public class ImageMetadata
 {
+    public string Model { get; set; } = "";
+    public string ModelDisplayName => !string.IsNullOrWhiteSpace(Model) ? Model : Source ?? "";
     public string PositivePrompt { get; set; } = "";
     public string NegativePrompt { get; set; } = "";
     public string? ActualPositivePrompt { get; set; }
     public string? ActualNegativePrompt { get; set; }
+    public List<string?> ActualCharacterPrompts { get; set; } = new();
+    public List<string?> ActualCharacterNegativePrompts { get; set; } = new();
     public List<string> CharacterPrompts { get; set; } = new();
     public List<string> CharacterNegativePrompts { get; set; } = new();
-    public List<string> ActualCharacterPrompts { get; set; } = new();
-    public List<string> ActualCharacterNegativePrompts { get; set; } = new();
     public List<(double X, double Y)> CharacterCenters { get; set; } = new();
     public bool? UseCharacterCoordinates { get; set; }
     public List<VibeTransferInfo> VibeTransfers { get; set; } = new();
@@ -30,14 +31,13 @@ public class ImageMetadata
     public int Steps { get; set; }
     public double Scale { get; set; }
     public double CfgRescale { get; set; }
-    public long Seed { get; set; }
+    public string? Seed { get; set; }
     public string Sampler { get; set; } = "";
     public string NoiseSchedule { get; set; } = "";
     public bool Sm { get; set; }
     public bool SmDyn { get; set; }
     public string? Software { get; set; }
     public string? Source { get; set; }
-    public string? ModelKey { get; set; }
     public Dictionary<string, string> TextChunks { get; set; } = new(StringComparer.Ordinal);
     public bool? QualityToggle { get; set; }
     public int? UcPreset { get; set; }
@@ -77,9 +77,7 @@ public static class ImageMetadataService
             {
                 meta.IsNaiParsed = true;
                 meta.Software = textChunks.GetValueOrDefault("Software");
-                meta.Source = textChunks.GetValueOrDefault("Source");
-                meta.ModelKey = InferModelFromSource(meta.Source);
-                FillMissingPngDimensions(meta, data);
+                meta.Source = textChunks.GetValueOrDefault("Source") ?? meta.Source;
                 meta.TextChunks = new Dictionary<string, string>(textChunks, StringComparer.Ordinal);
                 return meta;
             }
@@ -89,8 +87,8 @@ public static class ImageMetadataService
             var sdMeta = TryParseSdFormat(sdText);
             if (sdMeta != null)
             {
+                sdMeta.Source = textChunks.GetValueOrDefault("Source");
                 sdMeta.TextChunks = new Dictionary<string, string>(textChunks, StringComparer.Ordinal);
-                FillMissingPngDimensions(sdMeta, data);
                 return sdMeta;
             }
         }
@@ -114,6 +112,7 @@ public static class ImageMetadataService
             {
                 RawJson = sb.ToString().TrimEnd(),
                 IsNaiParsed = false,
+                Source = textChunks.GetValueOrDefault("Source"),
                 TextChunks = new Dictionary<string, string>(textChunks, StringComparer.Ordinal),
             };
         }
@@ -245,8 +244,9 @@ public static class ImageMetadataService
         }
 
         string paramsLine = text[paramsLineIdx..].Trim();
+        meta.Model = ExtractSdString(paramsLine, @"(?:^|,\s*)Model:\s*([^,\r\n]+)");
         meta.Steps = ExtractSdInt(paramsLine, @"Steps:\s*(\d+)");
-        meta.Seed = ExtractSdLong(paramsLine, @"Seed:\s*(\d+)");
+        meta.Seed = ExtractSdString(paramsLine, @"(?:^|,\s*)Seed:\s*([^,\r\n]+)");
         meta.Scale = ExtractSdDouble(paramsLine, @"CFG scale:\s*([\d.]+)");
 
         var sizeMatch = System.Text.RegularExpressions.Regex.Match(paramsLine, @"Size:\s*(\d+)x(\d+)");
@@ -284,12 +284,6 @@ public static class ImageMetadataService
         return m.Success && int.TryParse(m.Groups[1].Value, out int v) ? v : 0;
     }
 
-    private static long ExtractSdLong(string s, string pattern)
-    {
-        var m = System.Text.RegularExpressions.Regex.Match(s, pattern);
-        return m.Success && long.TryParse(m.Groups[1].Value, out long v) ? v : 0;
-    }
-
     private static double ExtractSdDouble(string s, string pattern)
     {
         var m = System.Text.RegularExpressions.Regex.Match(s, pattern);
@@ -324,46 +318,6 @@ public static class ImageMetadataService
     }
 
     public static ImageMetadata? TryParseJson(string json) => ParseMetadataJson(json);
-
-    private static void FillMissingPngDimensions(ImageMetadata meta, byte[] data)
-    {
-        if ((meta.Width > 0 && meta.Height > 0) || data.Length < 24 ||
-            !data.AsSpan(0, PngSignature.Length).SequenceEqual(PngSignature))
-            return;
-
-        int width = BinaryPrimitives.ReadInt32BigEndian(data.AsSpan(16, 4));
-        int height = BinaryPrimitives.ReadInt32BigEndian(data.AsSpan(20, 4));
-        if (meta.Width <= 0 && width > 0) meta.Width = width;
-        if (meta.Height <= 0 && height > 0) meta.Height = height;
-    }
-
-    private static string? InferModelFromSource(string? source)
-    {
-        if (string.IsNullOrWhiteSpace(source)) return null;
-        if (source.Contains("NovelAI Diffusion V5", StringComparison.Ordinal))
-            return source is "NovelAI Diffusion V5 657484A5" or "NovelAI Diffusion V5 0ADF9AB7"
-                ? "nai-diffusion-5-full" : "nai-diffusion-5-curated";
-        if (source.Contains("V4.5", StringComparison.Ordinal) ||
-            source.Contains("DiffusionModelMetaName.NAIv4next", StringComparison.Ordinal))
-            return source.EndsWith("4BDE2A90", StringComparison.Ordinal) ||
-                   source.EndsWith("1229B44F", StringComparison.Ordinal) ||
-                   source.EndsWith("B9F340FD", StringComparison.Ordinal) ||
-                   source.EndsWith("F3D95188", StringComparison.Ordinal)
-                ? "nai-diffusion-4-5-full" : "nai-diffusion-4-5-curated";
-        if (source.Contains("NovelAI Diffusion V4", StringComparison.Ordinal))
-        {
-            if (source.EndsWith("5AB81C7C", StringComparison.Ordinal) ||
-                source.EndsWith("B5A2A797", StringComparison.Ordinal))
-                return "nai-diffusion-4-5-curated";
-            return source.EndsWith("37442FCA", StringComparison.Ordinal) ||
-                   source.EndsWith("4F49EC75", StringComparison.Ordinal) ||
-                   source.EndsWith("CA4B7203", StringComparison.Ordinal) ||
-                   source.EndsWith("79F47848", StringComparison.Ordinal) ||
-                   source.EndsWith("F6302A9D", StringComparison.Ordinal)
-                ? "nai-diffusion-4-full" : "nai-diffusion-4-curated-preview";
-        }
-        return null;
-    }
 
     public static string PrettyPrintJson(string json)
     {
@@ -666,7 +620,12 @@ public static class ImageMetadataService
             using var doc = JsonDocument.Parse(json);
             var root = doc.RootElement;
 
-            var meta = new ImageMetadata { RawJson = json };
+            var meta = new ImageMetadata
+            {
+                RawJson = json,
+                Model = TryReadString(root, "model", "model_name", "Model"),
+                Source = TryReadString(root, "Source", "source"),
+            };
 
             if (root.TryGetProperty("prompt", out var prompt))
                 meta.PositivePrompt = prompt.GetString() ?? "";
@@ -683,7 +642,7 @@ public static class ImageMetadataService
             if (root.TryGetProperty("cfg_rescale", out var cfgRescale))
                 meta.CfgRescale = cfgRescale.GetDouble();
             if (root.TryGetProperty("seed", out var seed))
-                meta.Seed = seed.GetInt64();
+                meta.Seed = SeedValue.ReadJson(seed);
             if (root.TryGetProperty("sampler", out var sampler))
                 meta.Sampler = sampler.GetString() ?? "";
             if (root.TryGetProperty("noise_schedule", out var schedule))
@@ -706,52 +665,25 @@ public static class ImageMetadataService
             if (root.TryGetProperty("actual_prompts", out var actualPrompts) &&
                 actualPrompts.ValueKind == JsonValueKind.Object)
             {
-                ParseActualCaption(actualPrompts, "prompt", out string? actualPositive,
-                    meta.ActualCharacterPrompts);
-                ParseActualCaption(actualPrompts, "negative_prompt", out string? actualNegative,
-                    meta.ActualCharacterNegativePrompts);
-                meta.ActualPositivePrompt = actualPositive;
-                meta.ActualNegativePrompt = actualNegative;
+                meta.ActualPositivePrompt = ReadActualCaption(actualPrompts, "prompt", meta.ActualCharacterPrompts);
+                meta.ActualNegativePrompt = ReadActualCaption(actualPrompts, "negative_prompt", meta.ActualCharacterNegativePrompts);
             }
 
             if (root.TryGetProperty("use_coords", out var useCoords) &&
                 useCoords.ValueKind is JsonValueKind.True or JsonValueKind.False)
                 meta.UseCharacterCoordinates = useCoords.GetBoolean();
 
-            if (root.TryGetProperty("v4_prompt", out var v4p) &&
-                v4p.TryGetProperty("caption", out var v4Caption) &&
-                v4Caption.TryGetProperty("char_captions", out var charCaptions))
+            if (root.TryGetProperty("v4_prompt", out var v4p) && v4p.ValueKind == JsonValueKind.Object)
             {
-                if (v4p.TryGetProperty("use_coords", out var v4UseCoords) &&
-                    v4UseCoords.ValueKind is JsonValueKind.True or JsonValueKind.False)
-                    meta.UseCharacterCoordinates = v4UseCoords.GetBoolean();
-
-                foreach (var cc in charCaptions.EnumerateArray())
-                {
-                    if (cc.TryGetProperty("char_caption", out var cap))
-                        meta.CharacterPrompts.Add(cap.GetString() ?? "");
-                    double cx = 0.5, cy = 0.5;
-                    if (cc.TryGetProperty("centers", out var centers))
-                    {
-                        foreach (var c in centers.EnumerateArray())
-                        {
-                            if (c.TryGetProperty("x", out var xp)) cx = xp.GetDouble();
-                            if (c.TryGetProperty("y", out var yp)) cy = yp.GetDouble();
-                            break;
-                        }
-                    }
-                    meta.CharacterCenters.Add((cx, cy));
-                }
+                // The caption's explicit flag takes precedence, including false.
+                if (v4p.TryGetProperty("use_coords", out var promptUseCoords) &&
+                    promptUseCoords.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                    meta.UseCharacterCoordinates = promptUseCoords.GetBoolean();
+                ReadCharacterCaptions(v4p, meta.CharacterPrompts, meta.CharacterCenters);
             }
 
-            if (root.TryGetProperty("v4_negative_prompt", out var v4np) &&
-                v4np.TryGetProperty("caption", out var v4NegCaption) &&
-                v4NegCaption.TryGetProperty("char_captions", out var charNegCaptions))
-            {
-                foreach (var cc in charNegCaptions.EnumerateArray())
-                    if (cc.TryGetProperty("char_caption", out var cap))
-                        meta.CharacterNegativePrompts.Add(cap.GetString() ?? "");
-            }
+            if (root.TryGetProperty("v4_negative_prompt", out var v4np))
+                ReadCharacterCaptions(v4np, meta.CharacterNegativePrompts);
 
             ParseVibeTransfers(root, meta);
             ParsePreciseReferences(root, meta);
@@ -761,32 +693,56 @@ public static class ImageMetadataService
         catch { return null; }
     }
 
-    private static void ParseActualCaption(JsonElement actualPrompts, string key,
-        out string? baseCaption, List<string> characterCaptions)
+    private static string? ReadActualCaption(JsonElement actualPrompts, string key, List<string?> characters)
     {
-        baseCaption = null;
-        if (!actualPrompts.TryGetProperty(key, out var caption)) return;
-        if (caption.ValueKind == JsonValueKind.String)
+        if (!actualPrompts.TryGetProperty(key, out var caption)) return null;
+        if (caption.ValueKind == JsonValueKind.String) return caption.GetString();
+        if (caption.ValueKind != JsonValueKind.Object) return null;
+
+        if (caption.TryGetProperty("char_captions", out var characterCaptions) &&
+            characterCaptions.ValueKind == JsonValueKind.Array)
         {
-            baseCaption = caption.GetString();
-            return;
+            foreach (var character in characterCaptions.EnumerateArray())
+                characters.Add(character.ValueKind == JsonValueKind.Object &&
+                    character.TryGetProperty("char_caption", out var prompt) && prompt.ValueKind == JsonValueKind.String
+                        ? prompt.GetString() : null);
         }
-        if (caption.ValueKind != JsonValueKind.Object) return;
-        if (caption.TryGetProperty("base_caption", out var baseValue) &&
-            baseValue.ValueKind == JsonValueKind.String)
-            baseCaption = baseValue.GetString();
-        if (!caption.TryGetProperty("char_captions", out var characters) ||
-            characters.ValueKind != JsonValueKind.Array) return;
+        return caption.TryGetProperty("base_caption", out var baseCaption) && baseCaption.ValueKind == JsonValueKind.String
+            ? baseCaption.GetString() : null;
+    }
+
+    private static void ReadCharacterCaptions(JsonElement prompt, List<string> captions,
+        List<(double X, double Y)>? centers = null)
+    {
+        if (prompt.ValueKind != JsonValueKind.Object ||
+            !prompt.TryGetProperty("caption", out var caption) || caption.ValueKind != JsonValueKind.Object ||
+            !caption.TryGetProperty("char_captions", out var characters) || characters.ValueKind != JsonValueKind.Array)
+            return;
+
         foreach (var character in characters.EnumerateArray())
         {
-            if (character.ValueKind == JsonValueKind.Object &&
-                character.TryGetProperty("char_caption", out var prompt) &&
-                prompt.ValueKind == JsonValueKind.String)
-                characterCaptions.Add(prompt.GetString() ?? "");
-            else
-                characterCaptions.Add("");
+            // Keep empty entries so prompts, negatives and positions retain the same indexes.
+            bool isObject = character.ValueKind == JsonValueKind.Object;
+            captions.Add(isObject ? TryReadString(character, "char_caption") : "");
+            if (centers == null)
+                continue;
+
+            double x = 0.5, y = 0.5;
+            if (isObject && character.TryGetProperty("centers", out var positions) &&
+                positions.ValueKind == JsonValueKind.Array && positions.GetArrayLength() > 0 &&
+                positions[0].ValueKind == JsonValueKind.Object)
+            {
+                x = ReadCharacterCoordinate(positions[0], "x");
+                y = ReadCharacterCoordinate(positions[0], "y");
+            }
+            centers.Add((x, y));
         }
     }
+
+    private static double ReadCharacterCoordinate(JsonElement position, string axis) =>
+        position.TryGetProperty(axis, out var value) && value.ValueKind == JsonValueKind.Number &&
+        value.TryGetDouble(out double coordinate)
+            ? CharacterPromptRules.NormalizeCoordinate(coordinate) : 0.5;
 
     private static bool CanEncodeLatin1(string text)
     {

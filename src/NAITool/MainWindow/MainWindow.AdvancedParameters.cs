@@ -56,6 +56,7 @@ public sealed partial class MainWindow
                     CloseButtonText = L("common.cancel"),
                     DefaultButton = ContentDialogButton.Close,
                     XamlRoot = this.Content.XamlRoot,
+                    RequestedTheme = ((FrameworkElement)this.Content).RequestedTheme,
                 };
                 if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
             }

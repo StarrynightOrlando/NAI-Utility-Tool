@@ -44,53 +44,64 @@ public sealed partial class MainWindow
     private List<UpscaleService.UpscaleModelInfo> _upscaleModelInfos = new();
     private bool _updatingUpscaleScaleControls;
 
-    private bool IsNovelAiUpscaleSelected =>
-        CboUpscaleProvider?.SelectedItem is ComboBoxItem item &&
-        string.Equals(item.Tag?.ToString(), "novelai", StringComparison.Ordinal);
+    private bool _upscaleLoading;
+    private bool _updatingUpscaleProvider;
 
-    private int GetNovelAiUpscaleScale() =>
-        CboNovelAiUpscaleScale?.SelectedItem is ComboBoxItem item &&
-        int.TryParse(item.Tag?.ToString(), out int scale) && scale == 2 ? 2 : 4;
+    private bool IsNovelAiUpscaleSelected => _settings.Settings.UseNovelAiUpscale;
 
     private void UpdateUpscaleStartButtonState()
     {
-        if (BtnStartUpscale == null)
-            return;
-        bool providerReady = IsNovelAiUpscaleSelected || _upscaleModelInfos.Count > 0;
-        BtnStartUpscale.IsEnabled = !_upscaleRunning && _upscaleInputImageBytes is { Length: > 0 } && providerReady;
+        if (BtnStartUpscale == null || TxtUpscaleValidation == null || this.Content == null) return;
+        bool official = IsNovelAiUpscaleSelected;
+        bool busy = _upscaleRunning || _upscaleLoading;
+        bool hasImage = _upscaleInputImageBytes is { Length: > 0 };
+        int? cost = hasImage ? NovelAiUpscaleRules.EstimateAnlas(_upscaleSourceWidth, _upscaleSourceHeight) : null;
+        string? error = official && IsAssetProtectionPaidFeatureLimitEnabled()
+            ? L("upscale.official.protection_blocked")
+            : official && hasImage && cost == null ? L("upscale.official.size_limit") : null;
+        TxtUpscaleValidation.Text = error ?? "";
+        TxtUpscaleValidation.Visibility = error == null ? Visibility.Collapsed : Visibility.Visible;
+        BtnStartUpscale.IsEnabled = !busy && hasImage && error == null && (official || _upscaleModelInfos.Count > 0);
+        CboUpscaleProvider.IsEnabled = !busy;
+        CboUpscaleModel.IsEnabled = !busy && _upscaleModelInfos.Count > 0;
+        SliderUpscaleScale.IsEnabled = !busy;
+        TxtUpscaleScaleValue.IsEnabled = !busy;
+
+        if (official && cost is > 0)
+        {
+            BtnStartUpscale.Content = CreateAnlasActionButtonContent(
+                L(_upscaleRunning ? "button.upscaling" : "button.start_upscale"), cost.Value);
+            ApplyGoldAccentButtonStyle(BtnStartUpscale);
+        }
+        else
+        {
+            SetUpscaleButtonText(L(_upscaleRunning ? "button.upscaling" : "button.start_upscale"));
+            ClearGoldAccentButtonStyle(BtnStartUpscale);
+        }
     }
 
     private void RefreshUpscaleProviderControls()
     {
-        if (PanelLocalUpscaleOptions == null || PanelNovelAiUpscaleOptions == null)
-            return;
-        bool official = IsNovelAiUpscaleSelected;
-        PanelLocalUpscaleOptions.Visibility = official ? Visibility.Collapsed : Visibility.Visible;
-        PanelNovelAiUpscaleOptions.Visibility = official ? Visibility.Visible : Visibility.Collapsed;
-        _settings.Settings.UseNovelAiUpscale = official;
+        if (PanelLocalUpscaleOptions == null || TxtOfficialUpscaleScale == null) return;
+        PanelLocalUpscaleOptions.Visibility = IsNovelAiUpscaleSelected ? Visibility.Collapsed : Visibility.Visible;
+        TxtOfficialUpscaleScale.Visibility = IsNovelAiUpscaleSelected ? Visibility.Visible : Visibility.Collapsed;
         UpdateUpscaleResolutionDisplay();
-        UpdateUpscaleStartButtonState();
     }
 
     private void OnUpscaleProviderChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (PanelLocalUpscaleOptions == null)
-            return;
+        if (_updatingUpscaleProvider || PanelLocalUpscaleOptions == null || TxtUpscaleOutputRes == null) return;
+        _settings.Settings.UseNovelAiUpscale = CboUpscaleProvider.SelectedIndex == 1;
         RefreshUpscaleProviderControls();
-        _settings.Save();
-    }
-
-    private void OnNovelAiUpscaleScaleChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (TxtUpscaleInputRes == null)
-            return;
-        _settings.Settings.NovelAiUpscaleScale = GetNovelAiUpscaleScale();
-        UpdateUpscaleResolutionDisplay();
         _settings.Save();
     }
 
     private void PopulateUpscaleModelList()
     {
+        if (_upscaleRunning || _upscaleLoading) return;
+        _updatingUpscaleProvider = true;
+        try { CboUpscaleProvider.SelectedIndex = IsNovelAiUpscaleSelected ? 1 : 0; }
+        finally { _updatingUpscaleProvider = false; }
         CboUpscaleModel.Items.Clear();
         var modelsDir = Path.Combine(ModelsDir, "upscaler");
         _upscaleModelInfos = UpscaleService.ScanModels(modelsDir);
@@ -98,24 +109,16 @@ public sealed partial class MainWindow
         if (_upscaleModelInfos.Count == 0)
         {
             CboUpscaleModel.Items.Add(CreateTextComboBoxItem(L("upscale.model_not_found")));
-            CboUpscaleModel.SelectedIndex = 0;
-            CboUpscaleModel.IsEnabled = false;
-            if (!IsNovelAiUpscaleSelected)
-                TxtStatus.Text = Lf("upscale.put_model_into_dir", modelsDir);
+            if (!IsNovelAiUpscaleSelected) TxtStatus.Text = Lf("upscale.put_model_into_dir", modelsDir);
         }
         else
         {
-            CboUpscaleModel.IsEnabled = true;
-            foreach (var m in _upscaleModelInfos)
-                CboUpscaleModel.Items.Add(CreateTextComboBoxItem(m.DisplayName));
-            CboUpscaleModel.SelectedIndex = 0;
+            foreach (var model in _upscaleModelInfos)
+                CboUpscaleModel.Items.Add(CreateTextComboBoxItem(model.DisplayName));
         }
-
-        CboUpscaleProvider.SelectedIndex = _settings.Settings.UseNovelAiUpscale ? 1 : 0;
-        CboNovelAiUpscaleScale.SelectedIndex = _settings.Settings.NovelAiUpscaleScale == 2 ? 0 : 1;
+        CboUpscaleModel.SelectedIndex = 0;
         ApplyMenuTypography(CboUpscaleModel);
         ApplyMenuTypography(CboUpscaleProvider);
-        ApplyMenuTypography(CboNovelAiUpscaleScale);
         RefreshUpscaleProviderControls();
     }
 
@@ -205,7 +208,7 @@ public sealed partial class MainWindow
 
     private void CommitUpscaleScaleInput()
     {
-        double scale = IsNovelAiUpscaleSelected ? GetNovelAiUpscaleScale() : GetSelectedUpscaleScale();
+        double scale = GetSelectedUpscaleScale();
         if (TryParseUpscaleScaleInput(TxtUpscaleScaleValue?.Text, out double parsed))
             scale = parsed;
 
@@ -226,6 +229,7 @@ public sealed partial class MainWindow
     private void UpdateUpscaleResolutionDisplay()
     {
         UpdateUpscaleScaleValueDisplay();
+        UpdateUpscaleStartButtonState();
         if (_upscaleSourceWidth <= 0 || _upscaleSourceHeight <= 0)
         {
             TxtUpscaleInputRes.Text = "—";
@@ -234,7 +238,7 @@ public sealed partial class MainWindow
         }
 
         TxtUpscaleInputRes.Text = $"{_upscaleSourceWidth} × {_upscaleSourceHeight}";
-        double scale = GetSelectedUpscaleScale();
+        double scale = IsNovelAiUpscaleSelected ? NovelAiUpscaleRules.Scale : GetSelectedUpscaleScale();
         int outW = Math.Max(1, (int)Math.Round(_upscaleSourceWidth * scale, MidpointRounding.AwayFromZero));
         int outH = Math.Max(1, (int)Math.Round(_upscaleSourceHeight * scale, MidpointRounding.AwayFromZero));
         TxtUpscaleOutputRes.Text = $"{outW} × {outH}";
@@ -262,40 +266,48 @@ public sealed partial class MainWindow
 
     private async Task LoadUpscaleImageAsync(string filePath, bool preserveDirtyState = false)
     {
+        if (_upscaleRunning || _upscaleLoading) return;
+        _upscaleLoading = true;
+        UpdateUpscaleStartButtonState();
         try
         {
             bool wasDirty = _upscaleWorkspaceDirty;
             var bytes = await File.ReadAllBytesAsync(filePath);
-            _upscaleInputImageBytes = bytes;
-            _upscaleImagePath = filePath;
-
-            using var bitmap = SKBitmap.Decode(bytes);
-            if (bitmap == null)
-            {
-                TxtStatus.Text = L("upscale.error.decode_failed");
-                return;
-            }
-
-            _upscaleSourceWidth = bitmap.Width;
-            _upscaleSourceHeight = bitmap.Height;
-
-            await ShowUpscalePreviewAsync(bytes);
-            UpdateUpscaleResolutionDisplay();
-            UpdateUpscaleStartButtonState();
-            if (preserveDirtyState)
-                _upscaleWorkspaceDirty = wasDirty;
-            else
-                MarkUpscaleWorkspaceClean();
-            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,
-                () => FitUpscalePreviewToScreen());
+            if (!await SetUpscaleImageAsync(bytes, filePath)) return;
+            if (preserveDirtyState) _upscaleWorkspaceDirty = wasDirty;
+            else MarkUpscaleWorkspaceClean();
             TxtStatus.Text = preserveDirtyState
                 ? Lf("image.reload.loaded", Path.GetFileName(filePath), _upscaleSourceWidth, _upscaleSourceHeight)
                 : Lf("upscale.loaded", Path.GetFileName(filePath), _upscaleSourceWidth, _upscaleSourceHeight);
         }
-        catch (Exception ex)
+        catch (Exception ex) { TxtStatus.Text = Lf("common.load_failed", ex.Message); }
+        finally
         {
-            TxtStatus.Text = Lf("common.load_failed", ex.Message);
+            _upscaleLoading = false;
+            UpdateUpscaleStartButtonState();
         }
+    }
+
+    private async Task<bool> SetUpscaleImageAsync(byte[] bytes, string? sourcePath)
+    {
+        var dimensions = await Task.Run(() =>
+        {
+            bool valid = TryGetImageDimensions(bytes, out int width, out int height);
+            return (Valid: valid, Width: width, Height: height);
+        });
+        if (!dimensions.Valid)
+        {
+            TxtStatus.Text = L("upscale.error.decode_failed");
+            return false;
+        }
+        await ShowUpscalePreviewAsync(bytes);
+        _upscaleInputImageBytes = bytes;
+        _upscaleImagePath = sourcePath;
+        _upscaleSourceWidth = dimensions.Width;
+        _upscaleSourceHeight = dimensions.Height;
+        UpdateUpscaleResolutionDisplay();
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, FitUpscalePreviewToScreen);
+        return true;
     }
 
     private async Task ShowUpscalePreviewAsync(byte[] bytes)
@@ -328,136 +340,49 @@ public sealed partial class MainWindow
         UpscaleImageScroller.ChangeView(0, 0, zoom);
     }
 
-    private async Task<bool> ConfirmNovelAiUpscaleAsync(int scale)
-    {
-        if (IsAssetProtectionPaidFeatureLimitEnabled())
-        {
-            TxtStatus.Text = "账号资产保护已禁止付费功能；请先在设置中解除限制。";
-            return false;
-        }
-        if (string.IsNullOrEmpty(_settings.Settings.ApiToken))
-        {
-            OnNetworkSettings(this, new RoutedEventArgs());
-            return false;
-        }
-        if (_upscaleSourceWidth > 1024 || _upscaleSourceHeight > 1024)
-        {
-            var limitDialog = new ContentDialog
-            {
-                Title = "NovelAI 官方超分",
-                Content = new TextBlock
-                {
-                    Text = $"当前图片为 {_upscaleSourceWidth} × {_upscaleSourceHeight}。官方接口要求输入宽、高均不超过 1024 像素。",
-                    TextWrapping = TextWrapping.Wrap,
-                },
-                CloseButtonText = L("common.ok"),
-                XamlRoot = this.Content.XamlRoot,
-                RequestedTheme = ((FrameworkElement)this.Content).RequestedTheme,
-            };
-            await limitDialog.ShowAsync();
-            return false;
-        }
-
-        int outWidth = _upscaleSourceWidth * scale;
-        int outHeight = _upscaleSourceHeight * scale;
-        var panel = new StackPanel { Spacing = 10 };
-        panel.Children.Add(new TextBlock
-        {
-            Text = "这会调用 NovelAI 官方付费超分接口，可能消耗 Image Anlas。实际扣费取决于账号订阅和输入尺寸。",
-            TextWrapping = TextWrapping.Wrap,
-        });
-        panel.Children.Add(new TextBlock
-        {
-            Text = $"{_upscaleSourceWidth} × {_upscaleSourceHeight}  →  {outWidth} × {outHeight}（{scale}×）\n将按当前 A/B 顺序选择空闲账号，实际使用账号会显示在左上角。",
-            TextWrapping = TextWrapping.Wrap,
-            Opacity = 0.75,
-            FontSize = 12,
-        });
-        var dialog = new ContentDialog
-        {
-            Title = "确认 NovelAI 官方超分",
-            Content = panel,
-            PrimaryButtonText = "确认并开始",
-            CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Close,
-            XamlRoot = this.Content.XamlRoot,
-            RequestedTheme = ((FrameworkElement)this.Content).RequestedTheme,
-        };
-        dialog.PrimaryButtonStyle = (Style)Application.Current.Resources["AccentButtonStyle"];
-        ApplyGoldAccentResources(dialog.Resources);
-        dialog.Resources["ContentDialogMaxWidth"] = 520.0;
-        return await dialog.ShowAsync() == ContentDialogResult.Primary;
-    }
-
     private async void OnStartUpscale(object sender, RoutedEventArgs e)
     {
-        if (_upscaleInputImageBytes == null || _upscaleInputImageBytes.Length == 0)
+        if (_upscaleRunning || _upscaleLoading) return;
+        if (_upscaleInputImageBytes is not { Length: > 0 })
         {
             TxtStatus.Text = L("upscale.drop_image_first");
             return;
         }
-
-        if (_upscaleRunning) return;
-
-        bool useNovelAi = IsNovelAiUpscaleSelected;
-        int novelAiScale = GetNovelAiUpscaleScale();
-        UpscaleService.UpscaleModelInfo? modelInfo = null;
-        double targetScale = novelAiScale;
-        if (useNovelAi)
+        bool official = IsNovelAiUpscaleSelected;
+        if (official)
         {
-            if (!await ConfirmNovelAiUpscaleAsync(novelAiScale))
-                return;
+            if (IsAssetProtectionPaidFeatureLimitEnabled())
+            { TxtStatus.Text = L("upscale.official.protection_blocked"); return; }
+            if (NovelAiUpscaleRules.EstimateAnlas(_upscaleSourceWidth, _upscaleSourceHeight) == null)
+            { TxtStatus.Text = L("upscale.official.size_limit"); return; }
+            if (!_settings.HasApiTokens)
+            { OnApiSettings(this, new RoutedEventArgs()); return; }
         }
-        else
-        {
-            CommitUpscaleScaleInput();
-            int modelIdx = CboUpscaleModel.SelectedIndex;
-            if (modelIdx < 0 || modelIdx >= _upscaleModelInfos.Count)
-                return;
-            modelInfo = _upscaleModelInfos[modelIdx];
-            targetScale = GetSelectedUpscaleScale();
-        }
+        else CommitUpscaleScaleInput();
 
+        int modelIdx = CboUpscaleModel.SelectedIndex;
+        if (!official && (modelIdx < 0 || modelIdx >= _upscaleModelInfos.Count)) return;
+        var modelInfo = official ? null : _upscaleModelInfos[modelIdx];
+        var inputBytes = _upscaleInputImageBytes;
+        double targetScale = official ? NovelAiUpscaleRules.Scale : GetSelectedUpscaleScale();
         _upscaleRunning = true;
-        BtnStartUpscale.IsEnabled = false;
-        CboUpscaleProvider.IsEnabled = false;
-        CboNovelAiUpscaleScale.IsEnabled = false;
-        CboUpscaleModel.IsEnabled = false;
-        SliderUpscaleScale.IsEnabled = false;
-        TxtUpscaleScaleValue.IsEnabled = false;
-        SetUpscaleButtonText(L("button.upscaling"));
+        UpdateUpscaleStartButtonState();
         UpscaleProgressBar.Visibility = Visibility.Visible;
-        TxtStatus.Text = useNovelAi ? "正在调用 NovelAI 官方超分…" : L("status.upscale_loading_model");
-        bool shouldUnloadModel = !useNovelAi && ShouldUnloadOnnxModelsAfterInference;
-        string? selectedAccountLabel = null;
-        bool requestCompleted = false;
+        TxtStatus.Text = L(official ? "upscale.official.running" : "status.upscale_loading_model");
+        bool shouldUnloadModel = !official && ShouldUnloadOnnxModelsAfterInference;
 
         try
         {
-            var inputBytes = _upscaleInputImageBytes;
             byte[] resultBytes;
-            string providerLabel;
-            if (useNovelAi)
+            string provider;
+            if (official)
             {
-                DebugLog($"[Upscale] NovelAI start | Scale={novelAiScale}x | Input={_upscaleSourceWidth}x{_upscaleSourceHeight}");
-                var (officialBytes, error) = await _naiService.UpscaleImageAsync(
-                    Convert.ToBase64String(inputBytes),
-                    _upscaleSourceWidth,
-                    _upscaleSourceHeight,
-                    novelAiScale,
-                    accountSelected: label =>
-                    {
-                        selectedAccountLabel = label;
-                        OnGenerationAccountStarted(label);
-                    });
-                if (error != null)
-                    throw new InvalidOperationException(error);
-                if (officialBytes == null)
-                    throw new InvalidOperationException(L("generate.error.empty_result"));
-                resultBytes = officialBytes;
-                providerLabel = selectedAccountLabel == null
-                    ? "NovelAI 官方"
-                    : $"NovelAI 官方 · {selectedAccountLabel}";
+                DebugLog($"[Upscale] Start | Provider=NovelAI | Input={_upscaleSourceWidth}x{_upscaleSourceHeight}");
+                var result = await _naiService.UpscaleImageAsync(inputBytes);
+                if (result.ImageBytes == null)
+                { TxtStatus.Text = Lf("upscale.failed", result.Error ?? L("api.error.empty_zip")); return; }
+                resultBytes = result.ImageBytes;
+                provider = L("upscale.official.name");
             }
             else
             {
@@ -471,41 +396,25 @@ public sealed partial class MainWindow
                 {
                     DispatcherQueue.TryEnqueue(() =>
                     {
+                        if (!_upscaleRunning) return;
                         UpscaleProgressBar.IsIndeterminate = false;
                         UpscaleProgressBar.Value = p * 100;
                     });
                 });
                 resultBytes = await _upscaleService.UpscaleAsync(inputBytes, targetScale, progress);
-                providerLabel = _upscaleService.ExecutionProvider;
+                provider = _upscaleService.ExecutionProvider;
             }
 
-            using var resultBitmap = SKBitmap.Decode(resultBytes);
-            if (resultBitmap != null)
-            {
-                _upscaleSourceWidth = resultBitmap.Width;
-                _upscaleSourceHeight = resultBitmap.Height;
-                _upscaleInputImageBytes = resultBytes;
-                _upscaleImagePath = null;
-            }
-
-            await ShowUpscalePreviewAsync(resultBytes);
-            UpdateUpscaleResolutionDisplay();
+            if (!await SetUpscaleImageAsync(resultBytes, null)) return;
             _upscaleWorkspaceDirty = true;
-            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,
-                () => FitUpscalePreviewToScreen());
-            DebugLog($"[Upscale] Completed | Output={_upscaleSourceWidth}x{_upscaleSourceHeight} | Provider={providerLabel}");
-            TxtStatus.Text = Lf("upscale.completed", _upscaleSourceWidth, _upscaleSourceHeight, providerLabel);
-
+            DebugLog($"[Upscale] Completed | Output={_upscaleSourceWidth}x{_upscaleSourceHeight} | Provider={provider}");
+            TxtStatus.Text = Lf("upscale.completed", _upscaleSourceWidth, _upscaleSourceHeight, provider);
             if (shouldUnloadModel)
             {
                 _upscaleService?.UnloadModel();
                 shouldUnloadModel = false;
             }
-
             await PromptSaveUpscaleResultAsync(resultBytes);
-            requestCompleted = true;
-            if (useNovelAi)
-                _ = RefreshAnlasInfoAsync(forceRefresh: true);
         }
         catch (Exception ex)
         {
@@ -514,21 +423,14 @@ public sealed partial class MainWindow
         }
         finally
         {
-            if (useNovelAi)
-                OnGenerationAccountFinished(selectedAccountLabel, requestCompleted);
-            if (shouldUnloadModel)
-                _upscaleService?.UnloadModel();
+            if (shouldUnloadModel) _upscaleService?.UnloadModel();
             _upscaleRunning = false;
-            CboUpscaleProvider.IsEnabled = true;
-            CboNovelAiUpscaleScale.IsEnabled = true;
-            CboUpscaleModel.IsEnabled = _upscaleModelInfos.Count > 0;
-            SliderUpscaleScale.IsEnabled = true;
-            TxtUpscaleScaleValue.IsEnabled = true;
             UpdateUpscaleStartButtonState();
-            SetUpscaleButtonText(L("button.start_upscale"));
             UpscaleProgressBar.Visibility = Visibility.Collapsed;
             UpscaleProgressBar.IsIndeterminate = true;
             UpscaleProgressBar.Value = 0;
+            if (official) _ = RefreshAnlasInfoAsync(forceRefresh: true);
+            UpdateDynamicMenuStates();
         }
     }
 
@@ -571,28 +473,24 @@ public sealed partial class MainWindow
 
     private async Task SendBytesToUpscaleAsync(byte[] bytes, string? sourcePath = null)
     {
+        if (_upscaleRunning || _upscaleLoading) return;
         SwitchMode(AppMode.Upscale);
-
-        _upscaleInputImageBytes = bytes;
-        _upscaleImagePath = !string.IsNullOrWhiteSpace(sourcePath) && File.Exists(sourcePath)
-            ? sourcePath
-            : null;
-        using var bitmap = SKBitmap.Decode(bytes);
-        if (bitmap != null)
-        {
-            _upscaleSourceWidth = bitmap.Width;
-            _upscaleSourceHeight = bitmap.Height;
-        }
-
-        await ShowUpscalePreviewAsync(bytes);
-        UpdateUpscaleResolutionDisplay();
+        _upscaleLoading = true;
         UpdateUpscaleStartButtonState();
-        MarkUpscaleWorkspaceClean();
-        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,
-            () => FitUpscalePreviewToScreen());
-        TxtStatus.Text = sourcePath != null
-            ? Lf("upscale.sent_with_name", Path.GetFileName(sourcePath))
-            : L("upscale.sent");
+        try
+        {
+            string? path = !string.IsNullOrWhiteSpace(sourcePath) && File.Exists(sourcePath) ? sourcePath : null;
+            if (!await SetUpscaleImageAsync(bytes, path)) return;
+            MarkUpscaleWorkspaceClean();
+            TxtStatus.Text = sourcePath != null
+                ? Lf("upscale.sent_with_name", Path.GetFileName(sourcePath)) : L("upscale.sent");
+        }
+        catch (Exception ex) { TxtStatus.Text = Lf("upscale.send_failed", ex.Message); }
+        finally
+        {
+            _upscaleLoading = false;
+            UpdateUpscaleStartButtonState();
+        }
     }
 
     private async void OnSendToUpscaleFromGen(object sender, RoutedEventArgs e)

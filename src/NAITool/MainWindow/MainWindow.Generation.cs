@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Text;
 using System.Text.Json;
@@ -45,9 +45,9 @@ public sealed partial class MainWindow
         if (_autoGenRunning) { StopAutoGeneration(); return; }
         if (_continuousGenRunning) { StopContinuousGeneration(); return; }
 
-        if (string.IsNullOrEmpty(_settings.Settings.ApiToken))
+        if (!_settings.HasApiTokens)
         {
-            OnNetworkSettings(sender, e);
+            OnApiSettings(sender, e);
             return;
         }
 
@@ -84,35 +84,22 @@ public sealed partial class MainWindow
 
     private async Task<bool> DoImageGenerationAsync(bool forceRandomSeed = false)
     {
-        int allowedConcurrency = _settings.IsGenerationTokenRotationEnabled ? 2 : 1;
-        if (_activeGenerationCount >= allowedConcurrency)
-        {
-            TxtStatus.Text = allowedConcurrency == 2
-                ? "账号 A 和 B 都在生成中；请等待其中一个完成。"
-                : "账号 A 正在生成中。";
-            return false;
-        }
-        if (!await _generationSlots.WaitAsync(0))
-        {
-            TxtStatus.Text = "账号 A 和 B 都在生成中；请等待其中一个完成。";
-            return false;
-        }
+        if (!await TryAcquireLocalGenerationSlotAsync()) return false;
         _lastGenerationFailureStatusCode = null;
         var autoContext = _autoGenRunning ? _automationRunContext : null;
         var (w, h) = autoContext?.CurrentSizeOverride ?? GetSelectedSize();
         bool keepGenerateButtonInteractive = _autoGenRunning || _continuousGenRunning;
-        if (!keepGenerateButtonInteractive) BtnGenerate.IsEnabled = _activeGenerationCount < 1;
+        if (!keepGenerateButtonInteractive) BtnGenerate.IsEnabled = false;
         SetGenerationRequestRunning(true);
         UpdateBtnGenerateForApiKey();
         TxtStatus.Text = L("generate.status.generating");
-        var p = _settings.Settings.GenParameters.Clone();
-        long restoreSeed = p.Seed;
+        var p = JsonSerializer.Deserialize<NAIParameters>(JsonSerializer.Serialize(_settings.Settings.GenParameters))!;
+        string restoreSeed = p.Seed;
         string? pendingHistoryId = null;
-        string? selectedAccountLabel = null;
-        bool requestCompleted = false;
 
         try
         {
+            // Each concurrent request owns its cancellation token.
             _generateCts = new CancellationTokenSource();
             var ct = _generateCts.Token;
             SaveCurrentPromptToBuffer();
@@ -122,7 +109,7 @@ public sealed partial class MainWindow
                 return false;
             }
 
-            long actualSeed;
+            string actualSeed;
             string prompt;
             string negPrompt;
             List<CharacterPromptInfo>? chars;
@@ -130,7 +117,7 @@ public sealed partial class MainWindow
             List<PreciseReferenceInfo>? preciseReferences;
             while (true)
             {
-                actualSeed = (!forceRandomSeed && p.Seed > 0) ? p.Seed : Random.Shared.Next(1, int.MaxValue);
+                actualSeed = SeedValue.Resolve(p.Seed, forceRandomSeed);
                 p.Seed = actualSeed;
 
                 var wildcardContext = CreateWildcardContext(actualSeed, p.Model);
@@ -176,7 +163,7 @@ public sealed partial class MainWindow
                     return false;
                 if (duplicateDecision == DuplicateGenerationDecision.ProceedWithRandomSeed)
                 {
-                    restoreSeed = 0;
+                    restoreSeed = "0";
                     forceRandomSeed = true;
                     continue;
                 }
@@ -186,9 +173,9 @@ public sealed partial class MainWindow
             }
 
             if (!_settings.Settings.PrivacyMode)
-                pendingHistoryId = AddPendingHistoryItem(w, h);
+                pendingHistoryId = AddPendingHistoryItem();
             DebugLog($"[Generate] Start | {w}x{h} | Model={p.Model} | Seed={actualSeed}");
-            IProgress<byte[]>? progress = _settings.Settings.StreamGeneration && !_settings.IsGenerationTokenRotationEnabled
+            IProgress<byte[]>? progress = _settings.Settings.StreamGeneration
                 ? new Progress<byte[]>(bytes =>
                 {
                     _currentGenImageBytes = bytes;
@@ -197,13 +184,7 @@ public sealed partial class MainWindow
                 : null;
             var (imageBytes, error) = await _naiService.GenerateAsync(
                 w, h, prompt, negPrompt,
-                chars, vibes, preciseReferences, progress, ct,
-                parametersOverride: p,
-                accountSelected: label =>
-                {
-                    selectedAccountLabel = label;
-                    OnGenerationAccountStarted(label);
-                });
+                chars, vibes, preciseReferences, progress, ct, parametersOverride: p);
             _lastUsedSeed = actualSeed;
 
             if (error != null)
@@ -246,7 +227,7 @@ public sealed partial class MainWindow
             if (finalSavedPath != null)
             {
                 if (pendingHistoryId != null)
-                    ResolvePendingHistoryItem(pendingHistoryId, finalSavedPath, finalBytes);
+                    ResolvePendingHistoryItem(pendingHistoryId, finalSavedPath);
                 else
                     AddHistoryItem(finalSavedPath);
             }
@@ -265,7 +246,6 @@ public sealed partial class MainWindow
                 : string.IsNullOrWhiteSpace(postSummary)
                 ? Lf("generate.status.completed_saved", finalSavedPath)
                 : Lf("generate.status.completed_post_saved", postSummary, finalSavedPath);
-            requestCompleted = true;
             return true;
         }
         catch (OperationCanceledException)
@@ -286,11 +266,9 @@ public sealed partial class MainWindow
         }
         finally
         {
-            OnGenerationAccountFinished(selectedAccountLabel, requestCompleted);
             SetGenerationRequestRunning(false);
-            _generationSlots.Release();
             UpdateBtnGenerateForApiKey();
-            p.Seed = restoreSeed;
+            _localGenerationUiSlots.Release();
         }
     }
 
@@ -353,581 +331,6 @@ public sealed partial class MainWindow
     }
 
     // ═══ 生图模式浮动操作窗 ═══
-
-    private const long MaxEnhancePixels = 3L * 1024 * 1024;
-
-    private sealed record EnhanceOptions(
-        int Magnitude,
-        bool ShowIndividualSettings,
-        double Strength,
-        double Noise,
-        double UpscaleAmount,
-        bool UseMaxUpscale,
-        int OutputWidth,
-        int OutputHeight);
-
-    private static (double Strength, double Noise) GetEnhanceMagnitudeValues(int magnitude) =>
-        Math.Clamp(magnitude, 1, 5) switch
-        {
-            1 => (0.2, 0.0),
-            2 => (0.4, 0.0),
-            3 => (0.5, 0.0),
-            4 => (0.6, 0.0),
-            _ => (0.7, 0.1),
-        };
-
-    private static bool CanUseMaxEnhance(string model, int width, int height) =>
-        IsV5ModelKey(model) &&
-        width > 0 && height > 0 &&
-        (long)width * height < MaxEnhancePixels * 0.8;
-
-    private static (int Width, int Height) GetEnhanceOutputDimensions(
-        int width, int height, double amount, bool useMax = false)
-    {
-        if (useMax)
-        {
-            double scale = Math.Min(2, Math.Sqrt((double)MaxEnhancePixels / ((long)width * height)));
-            return ((int)Math.Floor(width * scale), (int)Math.Floor(height * scale));
-        }
-        if (amount <= 1.001)
-            return (width, height);
-        return ((int)Math.Floor(width * amount), (int)Math.Floor(height * amount));
-    }
-
-    private async Task<EnhanceOptions?> ShowGenEnhanceSettingsDialogAsync(int sourceWidth, int sourceHeight)
-    {
-        var settings = _settings.Settings;
-        string model = settings.GenParameters.Model;
-        var availableAmounts = new List<double> { 1.0 };
-        bool standardPortrait = sourceWidth == 832 && sourceHeight == 1216 ||
-            sourceWidth == 1216 && sourceHeight == 832;
-        foreach (double amount in standardPortrait ? new[] { 1.5 } : new[] { 1.5, 2.0 })
-        {
-            var dims = GetEnhanceOutputDimensions(sourceWidth, sourceHeight, amount);
-            if ((long)dims.Width * dims.Height <= MaxEnhancePixels &&
-                (standardPortrait || dims.Width % 64 == 0 && dims.Height % 64 == 0))
-                availableAmounts.Add(amount);
-        }
-        bool maxAvailable = CanUseMaxEnhance(model, sourceWidth, sourceHeight);
-
-        double selectedAmount = availableAmounts
-            .OrderBy(value => Math.Abs(value - settings.EnhanceUpscaleAmount))
-            .First();
-        int magnitude = Math.Clamp(settings.EnhanceMagnitude, 1, 5);
-        var magnitudeValues = GetEnhanceMagnitudeValues(magnitude);
-
-        var upscaleCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
-        foreach (double amount in availableAmounts)
-        {
-            var dims = GetEnhanceOutputDimensions(sourceWidth, sourceHeight, amount);
-            upscaleCombo.Items.Add(new ComboBoxItem
-            {
-                Content = $"{amount:0.0}×  ({dims.Width} × {dims.Height})",
-                Tag = amount,
-            });
-        }
-        if (maxAvailable)
-        {
-            var dims = GetEnhanceOutputDimensions(sourceWidth, sourceHeight, 1.0, useMax: true);
-            upscaleCombo.Items.Add(new ComboBoxItem
-            {
-                Content = $"最高  ({dims.Width} × {dims.Height})",
-                Tag = "max",
-            });
-        }
-        upscaleCombo.SelectedIndex = settings.EnhanceUseMaxUpscale && maxAvailable
-            ? upscaleCombo.Items.Count - 1
-            : availableAmounts.IndexOf(selectedAmount);
-
-        var magnitudeValueText = new TextBlock
-        {
-            Text = magnitude.ToString(CultureInfo.InvariantCulture),
-            MinWidth = 28,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        var magnitudeSlider = new Slider
-        {
-            Minimum = 1,
-            Maximum = 5,
-            Value = magnitude,
-            StepFrequency = 1,
-            SmallChange = 1,
-            LargeChange = 1,
-        };
-        var magnitudeGrid = new Grid { ColumnSpacing = 10 };
-        magnitudeGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        magnitudeGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        magnitudeGrid.Children.Add(magnitudeSlider);
-        Grid.SetColumn(magnitudeValueText, 1);
-        magnitudeGrid.Children.Add(magnitudeValueText);
-        var magnitudePanel = new StackPanel { Spacing = 4 };
-        magnitudePanel.Children.Add(new TextBlock { Text = "Magnitude（增强幅度）" });
-        magnitudePanel.Children.Add(magnitudeGrid);
-
-        var strengthBox = new NumberBox
-        {
-            Header = "Strength",
-            Minimum = 0.01,
-            Maximum = 0.99,
-            SmallChange = 0.01,
-            Value = settings.EnhanceShowIndividualSettings ? settings.EnhanceStrength : magnitudeValues.Strength,
-            SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact,
-        };
-        var noiseBox = new NumberBox
-        {
-            Header = "Noise",
-            Minimum = 0,
-            Maximum = 0.99,
-            SmallChange = 0.01,
-            Value = settings.EnhanceShowIndividualSettings ? settings.EnhanceNoise : magnitudeValues.Noise,
-            SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact,
-        };
-        var individualGrid = new Grid { ColumnSpacing = 10 };
-        individualGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        individualGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        individualGrid.Children.Add(strengthBox);
-        Grid.SetColumn(noiseBox, 1);
-        individualGrid.Children.Add(noiseBox);
-
-        var individualToggle = new ToggleSwitch
-        {
-            Header = "显示单独设置",
-            OnContent = "已展开",
-            OffContent = "使用 Magnitude",
-            IsOn = settings.EnhanceShowIndividualSettings,
-        };
-        magnitudePanel.Visibility = individualToggle.IsOn ? Visibility.Collapsed : Visibility.Visible;
-        individualGrid.Visibility = individualToggle.IsOn ? Visibility.Visible : Visibility.Collapsed;
-
-        var summary = new TextBlock
-        {
-            TextWrapping = TextWrapping.Wrap,
-            Opacity = 0.76,
-            FontSize = 12,
-        };
-        void RefreshSummary()
-        {
-            double amount = upscaleCombo.SelectedItem is ComboBoxItem item && item.Tag is double taggedAmount
-                ? taggedAmount
-                : 1.0;
-            bool useMax = upscaleCombo.SelectedItem is ComboBoxItem maxItem &&
-                maxItem.Tag is string maxTag && maxTag == "max";
-            int currentMagnitude = (int)Math.Round(magnitudeSlider.Value);
-            var mapped = GetEnhanceMagnitudeValues(currentMagnitude);
-            double strength = individualToggle.IsOn ? Math.Clamp(strengthBox.Value, 0.01, 0.99) : mapped.Strength;
-            double noise = individualToggle.IsOn ? Math.Clamp(noiseBox.Value, 0, 0.99) : mapped.Noise;
-            var dims = GetEnhanceOutputDimensions(sourceWidth, sourceHeight, amount, useMax);
-            int cost = EstimateGenEnhanceAnlasCost(dims.Width, dims.Height, strength, noise);
-            summary.Text = $"输出 {dims.Width} × {dims.Height}  ·  Strength {strength:0.00}  ·  Noise {noise:0.00}" +
-                           (cost > 0 ? $"  ·  预计 {cost:N0} Anlas" : "  ·  当前参数预计不消耗 Anlas");
-        }
-
-        magnitudeSlider.ValueChanged += (_, _) =>
-        {
-            int currentMagnitude = (int)Math.Round(magnitudeSlider.Value);
-            magnitudeValueText.Text = currentMagnitude.ToString(CultureInfo.InvariantCulture);
-            if (!individualToggle.IsOn)
-            {
-                var mapped = GetEnhanceMagnitudeValues(currentMagnitude);
-                strengthBox.Value = mapped.Strength;
-                noiseBox.Value = mapped.Noise;
-            }
-            RefreshSummary();
-        };
-        individualToggle.Toggled += (_, _) =>
-        {
-            magnitudePanel.Visibility = individualToggle.IsOn ? Visibility.Collapsed : Visibility.Visible;
-            individualGrid.Visibility = individualToggle.IsOn ? Visibility.Visible : Visibility.Collapsed;
-            if (!individualToggle.IsOn)
-            {
-                var mapped = GetEnhanceMagnitudeValues((int)Math.Round(magnitudeSlider.Value));
-                strengthBox.Value = mapped.Strength;
-                noiseBox.Value = mapped.Noise;
-            }
-            RefreshSummary();
-        };
-        upscaleCombo.SelectionChanged += (_, _) => RefreshSummary();
-        strengthBox.ValueChanged += (_, _) => RefreshSummary();
-        noiseBox.ValueChanged += (_, _) => RefreshSummary();
-
-        var panel = new StackPanel { Spacing = 12, Width = 430 };
-        panel.Children.Add(new TextBlock { Text = "Upscale Amount（增强倍率）" });
-        panel.Children.Add(upscaleCombo);
-        panel.Children.Add(individualToggle);
-        panel.Children.Add(magnitudePanel);
-        panel.Children.Add(individualGrid);
-        panel.Children.Add(new Border
-        {
-            Background = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"],
-            CornerRadius = new CornerRadius(4),
-            Padding = new Thickness(10, 8, 10, 8),
-            Child = summary,
-        });
-        RefreshSummary();
-
-        var dialog = new ContentDialog
-        {
-            Title = "增强设置",
-            Content = panel,
-            PrimaryButtonText = "开始增强",
-            CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = this.Content.XamlRoot,
-            RequestedTheme = ((FrameworkElement)this.Content).RequestedTheme,
-        };
-        dialog.PrimaryButtonStyle = (Style)Application.Current.Resources["AccentButtonStyle"];
-        dialog.Resources["ContentDialogMaxWidth"] = 520.0;
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
-            return null;
-
-        selectedAmount = upscaleCombo.SelectedItem is ComboBoxItem selectedItem && selectedItem.Tag is double amountTag
-            ? amountTag
-            : selectedAmount;
-        bool selectedMax = upscaleCombo.SelectedItem is ComboBoxItem finalItem &&
-            finalItem.Tag is string finalTag && finalTag == "max";
-        magnitude = (int)Math.Round(magnitudeSlider.Value);
-        var finalMapped = GetEnhanceMagnitudeValues(magnitude);
-        double finalStrength = individualToggle.IsOn ? Math.Clamp(strengthBox.Value, 0.01, 0.99) : finalMapped.Strength;
-        double finalNoise = individualToggle.IsOn ? Math.Clamp(noiseBox.Value, 0, 0.99) : finalMapped.Noise;
-        var output = GetEnhanceOutputDimensions(sourceWidth, sourceHeight, selectedAmount, selectedMax);
-
-        settings.EnhanceMagnitude = magnitude;
-        settings.EnhanceShowIndividualSettings = individualToggle.IsOn;
-        settings.EnhanceStrength = finalStrength;
-        settings.EnhanceNoise = finalNoise;
-        settings.EnhanceUpscaleAmount = selectedAmount;
-        settings.EnhanceUseMaxUpscale = selectedMax;
-        return new EnhanceOptions(magnitude, individualToggle.IsOn, finalStrength, finalNoise,
-            selectedAmount, selectedMax, output.Width, output.Height);
-    }
-
-    private async void OnEnhanceGenResult(object sender, RoutedEventArgs e)
-    {
-        if (_currentGenImageBytes == null)
-        { TxtStatus.Text = L("generate.error.no_result_to_send"); return; }
-
-        await BeginGenEnhanceAsync(_currentGenImageBytes, _currentGenImagePath);
-    }
-
-    private async Task<bool> BeginGenEnhanceAsync(byte[] imageBytes, string? imagePath, bool forceRandomSeed = false)
-    {
-        if (_generateRequestRunning)
-            return false;
-
-        if (string.IsNullOrEmpty(_settings.Settings.ApiToken))
-        {
-            OnNetworkSettings(this, new RoutedEventArgs());
-            return false;
-        }
-
-        if (!TryGetImageDimensions(imageBytes, out int width, out int height))
-        {
-            TxtStatus.Text = L("generate.error.empty_result");
-            return false;
-        }
-
-        SyncPromptGenerationInputsToState();
-        var options = await ShowGenEnhanceSettingsDialogAsync(width, height);
-        if (options == null)
-            return false;
-        if (!await ConfirmGenEnhanceSizeAsync(options.OutputWidth, options.OutputHeight))
-            return false;
-
-        _settings.Save();
-        SetGenResultBarRequested(false);
-        return await DoGenEnhanceAsync(imageBytes, imagePath, options, forceRandomSeed);
-    }
-
-    private async Task<bool> ConfirmGenEnhanceSizeAsync(int width, int height)
-    {
-        if ((long)width * height <= 1024L * 1024)
-            return true;
-
-        if (IsAssetProtectionSizeLimitEnabled())
-        {
-            var blockedDialog = new ContentDialog
-            {
-                Title = L("dialog.notify.title"),
-                Content = new TextBlock
-                {
-                    Text = L("generate.enhance.asset_protection_oversized_blocked"),
-                    TextWrapping = TextWrapping.Wrap,
-                },
-                CloseButtonText = L("common.ok"),
-                DefaultButton = ContentDialogButton.Close,
-                XamlRoot = this.Content.XamlRoot,
-                RequestedTheme = ((FrameworkElement)this.Content).RequestedTheme,
-            };
-            blockedDialog.Resources["ContentDialogMaxWidth"] = 520.0;
-            await blockedDialog.ShowAsync();
-            TxtStatus.Text = L("generate.enhance.asset_protection_oversized_blocked");
-            return false;
-        }
-
-        int anlasCost = EstimateGenEnhanceAnlasCost(width, height);
-        var panel = new StackPanel { Spacing = 10 };
-        panel.Children.Add(new TextBlock
-        {
-            Text = anlasCost > 0
-                ? Lf("generate.enhance.oversized_confirm_message_with_cost", anlasCost)
-                : L("generate.enhance.oversized_confirm_message"),
-            TextWrapping = TextWrapping.Wrap,
-        });
-        panel.Children.Add(new TextBlock
-        {
-            Text = Lf("generate.enhance.oversized_confirm_size", width, height),
-            TextWrapping = TextWrapping.Wrap,
-            Opacity = 0.72,
-            FontSize = 12,
-        });
-
-        var dialog = new ContentDialog
-        {
-            Title = L("dialog.notify.title"),
-            Content = panel,
-            PrimaryButtonText = L("common.yes"),
-            CloseButtonText = L("common.no"),
-            DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = this.Content.XamlRoot,
-            RequestedTheme = ((FrameworkElement)this.Content).RequestedTheme,
-        };
-        dialog.PrimaryButtonStyle = (Style)Application.Current.Resources["AccentButtonStyle"];
-        ApplyGoldAccentResources(dialog.Resources);
-        dialog.Resources["ContentDialogMaxWidth"] = 520.0;
-
-        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
-            return true;
-
-        TxtStatus.Text = L("generate.enhance.cancelled");
-        return false;
-    }
-
-    private async Task<bool> DoGenEnhanceAsync(
-        byte[] sourceImageBytes,
-        string? sourceImagePath,
-        EnhanceOptions options,
-        bool forceRandomSeed = false)
-    {
-        if (!TryGetImageDimensions(sourceImageBytes, out int sourceWidth, out int sourceHeight))
-        { TxtStatus.Text = L("generate.error.empty_result"); return false; }
-        int outputWidth = options.OutputWidth;
-        int outputHeight = options.OutputHeight;
-        int requestWidth = options.UseMaxUpscale ? sourceWidth : outputWidth;
-        int requestHeight = options.UseMaxUpscale ? sourceHeight : outputHeight;
-
-        BtnGenerate.IsEnabled = false;
-        SetGenerationRequestRunning(true);
-        UpdateBtnGenerateForApiKey();
-        UpdateGenEnhanceButtonWarning();
-        TxtStatus.Text = L("generate.status.generating");
-
-        _currentGenImageBytes = sourceImageBytes;
-        _currentGenImagePath = sourceImagePath;
-        await ShowGenPreviewAsync(sourceImageBytes, sourceWidth, sourceHeight);
-
-        var enhanceParams = CreateGenEnhanceParameters(
-            _settings.Settings.GenParameters,
-            options.Strength,
-            options.Noise);
-        long requestedSeed = 0;
-        string? pendingHistoryId = null;
-        string? selectedAccountLabel = null;
-        bool requestCompleted = false;
-
-        try
-        {
-            _generateCts?.Cancel();
-            _generateCts = new CancellationTokenSource();
-            var ct = _generateCts.Token;
-            SaveCurrentPromptToBuffer();
-
-            string imageBase64 = await Task.Run(() => NovelAIService.PrepareEnhancedImageBase64(
-                sourceImageBytes, requestWidth, requestHeight), ct);
-            long actualSeed;
-            string prompt;
-            string negPrompt;
-            List<CharacterPromptInfo>? chars;
-            List<VibeTransferInfo>? vibes;
-            List<PreciseReferenceInfo>? preciseReferences;
-
-            while (true)
-            {
-                actualSeed = (!forceRandomSeed && requestedSeed > 0) ? requestedSeed : Random.Shared.Next(1, int.MaxValue);
-                enhanceParams.Seed = actualSeed;
-
-                var wildcardContext = CreateWildcardContext(actualSeed, enhanceParams.Model);
-                (prompt, negPrompt) = GetPrompts(wildcardContext);
-                if (string.IsNullOrWhiteSpace(prompt))
-                {
-                    TxtStatus.Text = L("generate.error.prompt_required");
-                    return false;
-                }
-
-                if (CurrentCharacterEntries.Count > 0)
-                    ApplyCharCountPrefixStrip();
-                if (ActiveVibeTransferCount() > 0 && ActivePreciseReferenceCount() == 0)
-                {
-                    string? encodeError = await EnsureVibesEncodedAsync(enhanceParams.Model, ct);
-                    if (encodeError != null) { TxtStatus.Text = encodeError; return false; }
-                }
-
-                chars = (CurrentCharacterEntries.Count > 0 && !IsV3ModelKey(enhanceParams.Model)) ? GetCharacterData(wildcardContext) : null;
-                vibes = GetVibeTransferData();
-                preciseReferences = GetPreciseReferenceData();
-
-                var signature = BuildI2IGenerationRequestSignature(
-                    "gen-enhance",
-                    enhanceParams,
-                    requestWidth,
-                    requestHeight,
-                    actualSeed,
-                    prompt,
-                    negPrompt,
-                    chars,
-                    vibes,
-                    preciseReferences,
-                    imageBase64,
-                    null,
-                    Vector2.Zero);
-                var duplicateDecision = await CheckDuplicateGenerationRequestAsync(signature, requestedSeed);
-                if (duplicateDecision == DuplicateGenerationDecision.Cancel)
-                    return false;
-                if (duplicateDecision == DuplicateGenerationDecision.ProceedWithRandomSeed)
-                {
-                    requestedSeed = 0;
-                    forceRandomSeed = true;
-                    continue;
-                }
-
-                RememberLastGenerationRequest(signature);
-                break;
-            }
-
-            IProgress<byte[]>? progress = _settings.Settings.StreamGeneration
-                ? new Progress<byte[]>(bytes =>
-                {
-                    _currentGenImageBytes = bytes;
-                    _ = ShowGenPreviewAsync(bytes, outputWidth, outputHeight);
-                })
-                : null;
-
-            if (!_settings.Settings.PrivacyMode)
-                pendingHistoryId = AddPendingHistoryItem(outputWidth, outputHeight);
-            DebugLog($"[Enhance] Start | Request={requestWidth}x{requestHeight} | Expected={outputWidth}x{outputHeight} | Model={enhanceParams.Model} | Seed={actualSeed} | Strength={options.Strength:0.00} | Noise={options.Noise:0.00} | Amount={(options.UseMaxUpscale ? "Max" : $"{options.UpscaleAmount:0.0}x")}");
-            var (imageBytes, error) = await _naiService.ImageToImageAsync(
-                imageBase64,
-                requestWidth, requestHeight,
-                prompt, negPrompt, chars, vibes, preciseReferences, progress, ct,
-                parametersOverride: enhanceParams,
-                accountSelected: label =>
-                {
-                    selectedAccountLabel = label;
-                    OnGenerationAccountStarted(label);
-                },
-                upscaledEnhance: options.UseMaxUpscale,
-                isEnhance: true);
-            _lastUsedSeed = actualSeed;
-
-            if (error != null)
-            {
-                if (pendingHistoryId != null)
-                    RemovePendingHistoryItem(pendingHistoryId);
-                DebugLog($"[Enhance] API error: {error}");
-                TxtStatus.Text = error;
-                return false;
-            }
-            if (imageBytes == null)
-            {
-                if (pendingHistoryId != null)
-                    RemovePendingHistoryItem(pendingHistoryId);
-                DebugLog("[Enhance] API returned no image");
-                TxtStatus.Text = L("generate.error.empty_result");
-                return false;
-            }
-
-            string? savedPath = await SaveToOutputAsync(imageBytes, "enhance");
-            _currentGenImageBytes = imageBytes;
-            _currentGenImagePath = savedPath;
-            ArmNewImageDeleteProtection(savedPath);
-
-            int displayWidth = outputWidth;
-            int displayHeight = outputHeight;
-            if (TryGetImageDimensions(imageBytes, out int actualWidth, out int actualHeight))
-            {
-                displayWidth = actualWidth;
-                displayHeight = actualHeight;
-            }
-            await ShowGenPreviewAsync(imageBytes, displayWidth, displayHeight);
-            if (savedPath != null)
-            {
-                if (pendingHistoryId != null)
-                    ResolvePendingHistoryItem(pendingHistoryId, savedPath, imageBytes);
-                else
-                    AddHistoryItem(savedPath);
-            }
-            else if (pendingHistoryId != null)
-            {
-                RemovePendingHistoryItem(pendingHistoryId);
-            }
-
-            SetGenResultBarRequested(true, resetPosition: true);
-
-            _ = RefreshAnlasInfoAsync(forceRefresh: true);
-            UpdateDynamicMenuStates();
-            DebugLog($"[Enhance] Completed | Seed={actualSeed} | Saved={savedPath}");
-            TxtStatus.Text = _settings.Settings.PrivacyMode
-                ? L("generate.status.completed_unsaved_privacy")
-                : Lf("generate.status.completed_saved", savedPath);
-            requestCompleted = true;
-            return true;
-        }
-        catch (OperationCanceledException)
-        {
-            if (pendingHistoryId != null)
-                RemovePendingHistoryItem(pendingHistoryId);
-            DebugLog("[Enhance] Cancelled");
-            TxtStatus.Text = L("generate.status.cancelled");
-            return false;
-        }
-        catch (Exception ex)
-        {
-            if (pendingHistoryId != null)
-                RemovePendingHistoryItem(pendingHistoryId);
-            DebugLog($"[Enhance] Failed: {ex}");
-            TxtStatus.Text = Lf("generate.status.failed", ex.Message);
-            return false;
-        }
-        finally
-        {
-            OnGenerationAccountFinished(selectedAccountLabel, requestCompleted);
-            SetGenerationRequestRunning(false);
-            UpdateBtnGenerateForApiKey();
-            UpdateGenEnhanceButtonWarning();
-        }
-    }
-
-    private static NAIParameters CreateGenEnhanceParameters(
-        NAIParameters source,
-        double strength,
-        double noise) => new()
-    {
-        Model = source.Model,
-        Sampler = source.Sampler,
-        Schedule = source.Schedule,
-        Scale = source.Scale,
-        CfgRescale = source.CfgRescale,
-        TagHintTransparentBackground = source.TagHintTransparentBackground,
-        StraightAlpha = source.StraightAlpha,
-        Sm = source.Sm,
-        Variety = source.Variety,
-        QualityToggle = source.QualityToggle,
-        Steps = source.Steps,
-        Seed = source.Seed,
-        UcPreset = source.UcPreset,
-        DenoiseStrength = Math.Clamp(strength, 0.01, 0.99),
-        DenoiseNoise = Math.Clamp(noise, 0, 0.99),
-    };
 
     private void OnSendToI2I(object sender, RoutedEventArgs e)
     {
@@ -1005,19 +408,7 @@ public sealed partial class MainWindow
                 if (!TryDeleteImageFileWithConfiguredBehavior(deletedPath))
                     return;
 
-                var delDateStr = GetDateFromFilePath(deletedPath);
-                if (delDateStr != null && _historyByDate.ContainsKey(delDateStr))
-                {
-                    _historyByDate[delDateStr].Remove(deletedPath);
-                    if (_historyByDate[delDateStr].Count == 0)
-                    {
-                        _historyByDate.Remove(delDateStr);
-                        _historyAvailableDates.Remove(delDateStr);
-                        _historyAvailableDateSet.Remove(delDateStr);
-                    }
-                }
-                _historyFiles.Remove(deletedPath);
-                RemoveHistoryThumbnailCacheEntry(deletedPath);
+                RemoveHistoryFile(deletedPath);
                 RefreshHistoryPanel();
 
                 string? nextPath = null;
@@ -1097,6 +488,8 @@ public sealed partial class MainWindow
         {
             flyout.Items.Clear();
             bool hasImage = _currentGenImageBytes != null;
+            flyout.Items.Add(BuildHistoryFavoriteMenuItem(hasImage ? _currentGenImagePath : null));
+            flyout.Items.Add(new MenuFlyoutSeparator());
 
             var copyItem = new MenuFlyoutItem
             {
@@ -1298,11 +691,10 @@ public sealed partial class MainWindow
         await ApplyDroppedImageMetadata(bytes, file.Name, promptForOptions: true);
     }
 
-    private async Task ApplyDroppedImageMetadata(byte[] bytes, string fileName,
-        bool skipSeed = false, bool promptForOptions = false)
+    private async Task ApplyDroppedImageMetadata(byte[] bytes, string fileName, bool skipSeed = false, bool promptForOptions = false)
     {
         var meta = await Task.Run(() => ImageMetadataService.ReadFromBytes(bytes));
-        if (meta == null || !meta.IsNaiParsed)
+        if (meta == null || (!meta.IsNaiParsed && !(promptForOptions && meta.IsSdFormat)))
         {
             TxtStatus.Text = Lf("metadata.drop_no_nai_data", fileName);
             return;
@@ -1310,8 +702,7 @@ public sealed partial class MainWindow
 
         if (promptForOptions)
         {
-            var selection = await ShowMetadataImportDialogAsync(meta);
-            if (selection != null) ApplyMetadataToGeneration(meta, selection);
+            await ImportMetadataAsync(meta);
             return;
         }
 
@@ -1319,9 +710,8 @@ public sealed partial class MainWindow
         bool blockOversizedDimensions = IsAssetProtectionSizeLimitEnabled();
         var skipped = new List<string>();
         var notes = new List<string>();
-        var p = _settings.Settings.GenParameters;
-
-        ApplyGenerationModelFromMetadata(meta);
+        var p = JsonSerializer.Deserialize<NAIParameters>(JsonSerializer.Serialize(_settings.Settings.GenParameters))!;
+        ApplyImportedImageModel(meta, p, GenerationModels);
 
         var presetMatch = ExtractImportedPromptPresetMatch(meta.PositivePrompt, meta.NegativePrompt, p.Model);
         string positivePrompt = presetMatch.PositivePrompt;
@@ -1341,7 +731,7 @@ public sealed partial class MainWindow
             else
                 p.Steps = meta.Steps;
         }
-        if (!skipSeed && meta.Seed > 0 && meta.Seed <= uint.MaxValue) p.Seed = meta.Seed;
+        if (!skipSeed && !string.IsNullOrEmpty(meta.Seed)) p.Seed = meta.Seed;
         if (meta.Scale > 0) p.Scale = meta.Scale;
         p.CfgRescale = meta.CfgRescale;
         if (meta.TagHintTransparentBackground.HasValue) p.TagHintTransparentBackground = meta.TagHintTransparentBackground.Value;
@@ -1393,13 +783,13 @@ public sealed partial class MainWindow
     private async Task ApplyImageSeedToGenerationAsync(byte[] bytes, string fileName)
     {
         var meta = await Task.Run(() => ImageMetadataService.ReadFromBytes(bytes));
-        if (meta == null || meta.Seed <= 0 || meta.Seed > uint.MaxValue)
+        if (meta == null || string.IsNullOrEmpty(meta.Seed))
         {
             TxtStatus.Text = Lf("metadata.no_usable_seed", fileName);
             return;
         }
 
-        long seed = meta.Seed;
+        string seed = meta.Seed;
         _settings.Settings.GenParameters.Seed = seed;
         NbSeed.Value = seed;
         if (IsAdvancedWindowOpen) SyncSidebarToAdvanced();

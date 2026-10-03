@@ -119,6 +119,9 @@ public sealed partial class MainWindow
 
     private void DisplayInspectMetadata(ImageMetadata? meta)
     {
+        UpdateInspectActions();
+        TxtInspectModel.Text = meta == null || meta.IsModelInference ? "-" : FormatInspectValue(meta.ModelDisplayName);
+        InspectModelPanel.Visibility = meta != null ? Visibility.Visible : Visibility.Collapsed;
         TxtInspectRawMeta.Visibility = Visibility.Collapsed;
         InspectCharPanel.Children.Clear();
         InspectCharPanel.Visibility = Visibility.Collapsed;
@@ -140,8 +143,6 @@ public sealed partial class MainWindow
             InspectPlaceholder.Text = L("inspect.no_recognized_metadata");
             InspectPlaceholder.Visibility = Visibility.Visible;
             InspectContent.Visibility = Visibility.Collapsed;
-            SetInspectPrimaryAction(InspectPrimaryAction.InferTags, _inspectImageBytes != null);
-            BtnSendInspectToI2I.IsEnabled = _inspectImageBytes != null;
             UpdateDynamicMenuStates();
             return;
         }
@@ -152,16 +153,12 @@ public sealed partial class MainWindow
             InspectContent.Visibility = Visibility.Collapsed;
             TxtInspectRawMeta.Visibility = Visibility.Visible;
             TxtInspectRawMeta.Text = meta.RawJson;
-            SetInspectPrimaryAction(InspectPrimaryAction.InferTags, _inspectImageBytes != null);
-            BtnSendInspectToI2I.IsEnabled = _inspectImageBytes != null;
             UpdateDynamicMenuStates();
             return;
         }
 
         InspectPlaceholder.Visibility = Visibility.Collapsed;
         InspectContent.Visibility = Visibility.Visible;
-        SetInspectPrimaryAction(InspectPrimaryAction.SendMetadata, true);
-        BtnSendInspectToI2I.IsEnabled = true;
 
         TxtInspectPositive.Text = FormatInspectValue(meta.PositivePrompt);
         TxtInspectNegative.Text = FormatInspectValue(meta.NegativePrompt);
@@ -177,7 +174,7 @@ public sealed partial class MainWindow
                 {
                     Text = meta.CharacterPrompts[i],
                     IsReadOnly = true, AcceptsReturn = true,
-                    TextWrapping = TextWrapping.Wrap, MaxHeight = 100,
+                    TextWrapping = TextWrapping.Wrap, MaxHeight = 160,
                 });
             }
         }
@@ -197,7 +194,7 @@ public sealed partial class MainWindow
                 {
                     Text = meta.CharacterNegativePrompts[i],
                     IsReadOnly = true, AcceptsReturn = true,
-                    TextWrapping = TextWrapping.Wrap, MaxHeight = 80,
+                    TextWrapping = TextWrapping.Wrap, MaxHeight = 120,
                 });
             }
         }
@@ -212,7 +209,7 @@ public sealed partial class MainWindow
         TxtInspectSchedule.Text = FormatInspectValue(meta.NoiseSchedule);
         TxtInspectScale.Text = FormatInspectNumber(meta.Scale);
         TxtInspectCfgRescale.Text = meta.IsSdFormat || meta.IsModelInference ? "-" : FormatInspectNumber(meta.CfgRescale);
-        TxtInspectSeed.Text = meta.Seed > 0 ? meta.Seed.ToString() : "-";
+        TxtInspectSeed.Text = !string.IsNullOrEmpty(meta.Seed) ? meta.Seed : "-";
         TxtInspectVariety.Text = meta.IsSdFormat || meta.IsModelInference ? "-" : ((meta.SmDyn || meta.Sm) ? L("common.yes") : L("common.no"));
         UpdateDynamicMenuStates();
     }
@@ -281,6 +278,7 @@ public sealed partial class MainWindow
             var newMeta = ImageMetadataService.TryParseJson(compactJson);
             if (newMeta != null)
             {
+                newMeta.IsNaiParsed = true;
                 _inspectMetadata = newMeta;
                 _inspectRawModified = true;
                 DisplayInspectMetadata(newMeta);
@@ -414,258 +412,16 @@ public sealed partial class MainWindow
         InspectImageScroller.ChangeView(0, 0, zoom);
     }
 
-    private void OnSendInspectToI2I(object sender, RoutedEventArgs e)
+    private async void OnInspectTagger(object sender, RoutedEventArgs e)
     {
-        if (_inspectImageBytes == null) return;
-
-        var savedPos = _genPositivePrompt;
-        var savedNeg = _genNegativePrompt;
-        var savedStyle = _genStylePrompt;
-
-        if (_inspectMetadata != null)
-        {
-            _genPositivePrompt = _inspectMetadata.PositivePrompt;
-            _genNegativePrompt = _inspectMetadata.NegativePrompt;
-            _genStylePrompt = "";
-        }
-
-        SendImageToI2I(_inspectImageBytes, _inspectImagePath);
-
-        _genPositivePrompt = savedPos;
-        _genNegativePrompt = savedNeg;
-        _genStylePrompt = savedStyle;
+        await RunInspectReverseTagAsync();
     }
 
-    private async void OnSendMetadataToGen(object sender, RoutedEventArgs e)
+    private async void OnInspectImport(object sender, RoutedEventArgs e)
     {
-        if (_inspectPrimaryAction == InspectPrimaryAction.InferTags)
-        {
-            await RunInspectReverseTagAsync();
-            return;
-        }
-
-        if (_inspectMetadata == null) return;
-        var selection = await ShowMetadataImportDialogAsync(_inspectMetadata);
-        if (selection != null)
-            ApplyMetadataToGeneration(_inspectMetadata, selection);
-    }
-
-    private void ApplyMetadataToGeneration(ImageMetadata meta, MetadataImportSelection? selection = null)
-    {
-        var options = selection ?? new MetadataImportSelection();
-        SwitchMode(AppMode.ImageGeneration);
-        if (options.Settings) ApplyGenerationModelFromMetadata(meta);
-
-        bool blockOversizedSteps = IsAssetProtectionStepLimitEnabled();
-        bool blockOversizedDimensions = IsAssetProtectionSizeLimitEnabled();
-        var skipped = new List<string>();
-        var notes = new List<string>();
-
-        string positivePrompt = options.ActualPrompt
-            ? meta.ActualPositivePrompt ?? meta.PositivePrompt : meta.PositivePrompt;
-        string negativePrompt = options.ActualPrompt
-            ? meta.ActualNegativePrompt ?? meta.NegativePrompt : meta.NegativePrompt;
-
-        if (meta.IsSdFormat)
-        {
-            positivePrompt = ImageMetadataService.ConvertSdPromptToNai(positivePrompt);
-            negativePrompt = ImageMetadataService.ConvertSdPromptToNai(negativePrompt);
-            if (options.Prompt || options.NegativePrompt)
-                notes.Add(L("metadata.note.sd_converted"));
-        }
-
-        var p = _settings.Settings.GenParameters;
-        var presetMatch = ExtractImportedPromptPresetMatch(positivePrompt, negativePrompt, p.Model);
-        positivePrompt = presetMatch.PositivePrompt;
-        negativePrompt = presetMatch.NegativePrompt;
-
-        if (options.Prompt)
-        {
-            _genPositivePrompt = positivePrompt;
-            _genStylePrompt = "";
-        }
-        if (options.NegativePrompt) _genNegativePrompt = negativePrompt;
-
-        if (meta.IsModelInference)
-        {
-            if (options.Characters) _genCharacters.Clear();
-            if (options.References) ClearReferenceFeatures();
-            RefreshCharacterPanel();
-            LoadPromptFromBuffer();
-            UpdateSplitVisibility();
-            UpdateSizeWarningVisuals();
-            if (IsAdvancedWindowOpen) SyncSidebarToAdvanced();
-            TxtStatus.Text = L("inspect.sent_reverse_result_to_generate");
-            return;
-        }
-
-        if (options.Settings)
-        {
-            p.QualityToggle = meta.QualityToggle ?? presetMatch.QualityMatched;
-            p.UcPreset = meta.UcPreset ?? presetMatch.UcPresetMatched ?? 2;
-            if (meta.Steps > 0)
-            {
-                if (blockOversizedSteps && meta.Steps > 28)
-                    skipped.Add(Lf("metadata.skipped.steps", meta.Steps));
-                else
-                    p.Steps = meta.Steps;
-            }
-            if (meta.Scale > 0) p.Scale = meta.Scale;
-            if (!meta.IsSdFormat)
-            {
-                p.CfgRescale = meta.CfgRescale;
-                if (meta.TagHintTransparentBackground.HasValue) p.TagHintTransparentBackground = meta.TagHintTransparentBackground.Value;
-                if (meta.StraightAlpha.HasValue) p.StraightAlpha = meta.StraightAlpha.Value;
-            }
-            if (!string.IsNullOrEmpty(meta.Sampler)) p.Sampler = NormalizeSamplerForModel(meta.Sampler, p.Model);
-            if (!string.IsNullOrEmpty(meta.NoiseSchedule)) p.Schedule = NormalizeScheduleForModel(meta.NoiseSchedule, p.Model, p.Schedule);
-            if (!meta.IsSdFormat) p.Variety = meta.SmDyn || meta.Sm;
-            p.Sampler = NormalizeSamplerForModel(p.Sampler, p.Model);
-            p.Schedule = NormalizeScheduleForModel(p.Schedule, p.Model);
-        }
-        if (options.Seed && meta.Seed > 0 && meta.Seed <= uint.MaxValue) p.Seed = meta.Seed;
-
-        if (options.Size && meta.Width > 0 && meta.Height > 0)
-        {
-            int width = SnapToMultipleOf64(meta.Width);
-            int height = SnapToMultipleOf64(meta.Height);
-            if (blockOversizedDimensions && (long)width * height > 1024L * 1024)
-                skipped.Add(Lf("metadata.skipped.size", meta.Width, meta.Height));
-            else
-            {
-                _customWidth = width;
-                _customHeight = height;
-                if (width != meta.Width || height != meta.Height)
-                    notes.Add(Lf("metadata.note.size_rounded", width, height));
-            }
-        }
-
-        if (options.Characters)
-        {
-            int importedCount;
-            if (options.AppendCharacters)
-            {
-                SaveAllCharacterPrompts();
-                importedCount = AppendGenCharactersFromMetadata(meta, options.ActualPrompt);
-            }
-            else
-            {
-                SetGenCharactersFromMetadata(meta, options.ActualPrompt);
-                importedCount = _genCharacters.Count;
-            }
-            if (meta.CharacterPrompts.Count > 0)
-            {
-                notes.Add(Lf("metadata.note.characters_imported", importedCount));
-                if (importedCount < meta.CharacterPrompts.Count)
-                    notes.Add(Lf("metadata.note.characters_truncated", importedCount, meta.CharacterPrompts.Count));
-            }
-        }
-        if (options.References) ApplyReferenceDataFromMetadata(meta);
-
-        RefreshCharacterPanel();
-
-        SetSizeInputsSilently(_customWidth, _customHeight);
-        NbSeed.Value = p.Seed;
-        ChkVariety.IsChecked = p.Variety;
-        if (IsAdvancedWindowOpen) SyncSidebarToAdvanced();
-
-        LoadPromptFromBuffer();
-        UpdateSplitVisibility();
-        UpdateSizeWarningVisuals();
-
-        if (options.Settings && presetMatch.QualityMatched) notes.Add(L("metadata.note.quality_extracted"));
-        if (options.Settings && presetMatch.UcPresetMatched.HasValue)
-            notes.Add(Lf("metadata.note.negative_quality_extracted", GetUcPresetDisplayName(presetMatch.UcPresetMatched.Value)));
-        if (skipped.Count > 0) notes.Add(Lf("metadata.note.incompatible_skipped", string.Join(", ", skipped)));
-        if (options.References) AppendReferenceImportNotes(meta, notes);
-
-        TxtStatus.Text = notes.Count > 0
-            ? Lf("inspect.sent_parameters_with_notes", string.Join("; ", notes))
-            : L("inspect.sent_parameters_to_generate");
-    }
-
-    private void ApplyGenerationModelFromMetadata(ImageMetadata meta)
-    {
-        if (string.IsNullOrEmpty(meta.ModelKey)) return;
-        int modelIndex = Array.IndexOf(GenerationModels, meta.ModelKey);
-        if (modelIndex < 0) return;
-        _settings.Settings.GenParameters.Model = meta.ModelKey;
-        CboModel.SelectedIndex = modelIndex;
-    }
-
-    private void ApplyMetadataToI2I(ImageMetadata meta, string fileName)
-    {
-        var notes = new List<string>();
-        var skipped = new List<string>();
-        bool blockOversizedSteps = IsAssetProtectionStepLimitEnabled();
-
-        string positivePrompt = meta.PositivePrompt;
-        string negativePrompt = meta.NegativePrompt;
-
-        if (meta.IsSdFormat)
-        {
-            positivePrompt = ImageMetadataService.ConvertSdPromptToNai(positivePrompt);
-            negativePrompt = ImageMetadataService.ConvertSdPromptToNai(negativePrompt);
-            notes.Add(L("metadata.note.sd_converted"));
-        }
-
-        var p = _settings.Settings.InpaintParameters;
-        var presetMatch = ExtractImportedPromptPresetMatch(positivePrompt, negativePrompt, p.Model);
-        positivePrompt = presetMatch.PositivePrompt;
-        negativePrompt = presetMatch.NegativePrompt;
-
-        _i2iPositivePrompt = positivePrompt;
-        _i2iNegativePrompt = negativePrompt;
-        _i2iStylePrompt = "";
-
-        p.QualityToggle = presetMatch.QualityMatched;
-        p.UcPreset = presetMatch.UcPresetMatched ?? 2;
-
-        if (meta.Steps > 0)
-        {
-            if (blockOversizedSteps && meta.Steps > 28)
-                skipped.Add(Lf("metadata.skipped.steps", meta.Steps));
-            else
-                p.Steps = meta.Steps;
-        }
-        if (meta.Seed > 0 && meta.Seed <= uint.MaxValue) p.Seed = meta.Seed;
-        if (meta.Scale > 0) p.Scale = meta.Scale;
-        if (!meta.IsSdFormat) p.CfgRescale = meta.CfgRescale;
-        if (!string.IsNullOrEmpty(meta.Sampler)) p.Sampler = NormalizeSamplerForModel(meta.Sampler, p.Model);
-        if (!string.IsNullOrEmpty(meta.NoiseSchedule)) p.Schedule = NormalizeScheduleForModel(meta.NoiseSchedule, p.Model, p.Schedule);
-        if (!meta.IsSdFormat) p.Variety = meta.SmDyn || meta.Sm;
-
-        p.Sampler = NormalizeSamplerForModel(p.Sampler, p.Model);
-        p.Schedule = NormalizeScheduleForModel(p.Schedule, p.Model);
-
-        NbSeed.Value = p.Seed;
-        ChkVariety.IsChecked = p.Variety;
-
-        if (meta.IsNaiParsed)
-        {
-            if (meta.CharacterPrompts.Count > 0)
-                SetI2ICharactersFromMetadata(meta);
-            else
-                _i2iCharacters.Clear();
-            ApplyReferenceDataFromMetadata(meta, AppMode.I2I);
-        }
-
-        RefreshCharacterPanel();
-        LoadPromptFromBuffer();
-        UpdateSplitVisibility();
-        if (IsAdvancedWindowOpen) SyncSidebarToAdvanced();
-
-        if (presetMatch.QualityMatched) notes.Add(L("metadata.note.quality_extracted"));
-        if (presetMatch.UcPresetMatched.HasValue)
-            notes.Add(Lf("metadata.note.negative_quality_extracted", GetUcPresetDisplayName(presetMatch.UcPresetMatched.Value)));
-        if (skipped.Count > 0) notes.Add(Lf("metadata.note.skipped", string.Join(", ", skipped)));
-        if (meta.IsNaiParsed && meta.CharacterPrompts.Count > 0)
-            notes.Add(Lf("metadata.note.characters_imported", meta.CharacterPrompts.Count));
-        AppendReferenceImportNotes(meta, notes);
-
-        TxtStatus.Text = notes.Count > 0
-            ? Lf("metadata.applied_with_notes", fileName, string.Join("; ", notes))
-            : Lf("metadata.applied", fileName);
+        if ((_inspectImageBytes == null && !HasImportableInspectContent) || _inspectInferenceRunning) return;
+        await ImportMetadataAsync(_inspectMetadata ?? new ImageMetadata(), fileName: _inspectImagePath == null ? L("image.preview_label") : Path.GetFileName(_inspectImagePath),
+            chooseTarget: true, sourceImage: _inspectImageBytes, sourcePath: _inspectImagePath);
     }
 
 }

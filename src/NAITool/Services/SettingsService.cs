@@ -15,7 +15,6 @@ namespace NAITool.Services;
 /// </summary>
 public class SettingsService
 {
-    private readonly object _generationTokenLock = new();
     private static string AppRootDir => AppPathResolver.AppRootDir;
 
     private static readonly string ConfigDir = Path.Combine(AppRootDir, "user", "config");
@@ -30,6 +29,30 @@ public class SettingsService
 
     public AppSettings Settings { get; private set; } = new();
     public ApiConfig CachedApiConfig { get; private set; } = new();
+    public IReadOnlyList<ApiAccount> Accounts => CachedApiConfig.Accounts;
+    public bool HasApiTokens => Accounts.Any(a => a.IsEnabled && !string.IsNullOrWhiteSpace(a.Token));
+    private readonly object _saveLock = new();
+
+    // Retain cache by credential identity, never by editable row index.
+    public void SetApiTokens(IEnumerable<string> tokens)
+    {
+        lock (_saveLock)
+        {
+            var existing = Accounts.Where(a => a.Token.Length > 0)
+                .GroupBy(a => a.Token, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First());
+            CachedApiConfig.Accounts = tokens.Select(token =>
+            {
+                string trimmed = token.Trim();
+                if (!existing.TryGetValue(trimmed, out var account))
+                {
+                    account = new ApiAccount { Token = trimmed };
+                    if (trimmed.Length > 0) existing.Add(trimmed, account);
+                }
+                return account;
+            }).ToList();
+        }
+    }
+
     public bool ApiTokenDecryptFailed { get; private set; }
 
     public static bool SettingsFileExists => File.Exists(SettingsFilePath);
@@ -91,29 +114,72 @@ public class SettingsService
             if (File.Exists(ApiConfigFilePath))
             {
                 var json = File.ReadAllText(ApiConfigFilePath);
-                var apiCfg = JsonSerializer.Deserialize<ApiConfig>(json, JsonOptions);
-                if (apiCfg != null)
+                using var document = JsonDocument.Parse(json);
+                if (document.RootElement.TryGetProperty(nameof(ApiConfig.Accounts), out _))
                 {
-                    CachedApiConfig = apiCfg;
-
-                    if (!string.IsNullOrWhiteSpace(apiCfg.EncryptedApiToken))
+                    CachedApiConfig = JsonSerializer.Deserialize<ApiConfig>(json, JsonOptions) ?? new();
+                    CachedApiConfig.Accounts ??= [];
+                    CachedApiConfig.Accounts = CachedApiConfig.Accounts.Where(a => a != null).ToList();
+                    foreach (var account in Accounts)
                     {
-                        var decrypted = DecryptToken(apiCfg.EncryptedApiToken);
-                        if (decrypted != null)
-                        {
-                            Settings.ApiToken = decrypted;
-                        }
-                        else
-                        {
-                            ApiTokenDecryptFailed = true;
-                            Settings.ApiToken = null;
-                            System.Diagnostics.Debug.WriteLine("[ApiConfig] API Token 解密失败：密钥可能来自其他机器或用户");
-                        }
+                        if (string.IsNullOrWhiteSpace(account.EncryptedApiToken)) continue;
+                        account.Token = DecryptToken(account.EncryptedApiToken)?.Trim() ?? "";
+                        ApiTokenDecryptFailed |= account.Token.Length == 0;
                     }
-                    else if (!string.IsNullOrWhiteSpace(apiCfg.ApiToken))
+                    var canonical = new Dictionary<string, ApiAccount>(StringComparer.Ordinal);
+                    for (int i = 0; i < CachedApiConfig.Accounts.Count; i++)
                     {
-                        Settings.ApiToken = apiCfg.ApiToken;
-                        System.Diagnostics.Debug.WriteLine("[ApiConfig] 检测到明文 API Token，将在下次保存时自动加密");
+                        var account = CachedApiConfig.Accounts[i];
+                        if (account.Token.Length == 0) continue;
+                        if (canonical.TryGetValue(account.Token, out var first))
+                        {
+                            first.Info ??= account.Info;
+                            CachedApiConfig.Accounts[i] = first;
+                        }
+                        else canonical.Add(account.Token, account);
+                    }
+                }
+                else
+                {
+                    // One-time import of the released single-account configuration.
+                    var legacy = JsonSerializer.Deserialize<LegacyApiConfig>(json, JsonOptions);
+                    if (legacy != null)
+                    {
+                        string token = !string.IsNullOrWhiteSpace(legacy.EncryptedApiToken)
+                            ? DecryptToken(legacy.EncryptedApiToken) ?? "" : legacy.ApiToken ?? "";
+                        ApiTokenDecryptFailed = token.Length == 0 && !string.IsNullOrEmpty(legacy.EncryptedApiToken);
+                        CachedApiConfig.Accounts = [new ApiAccount
+                        {
+                            Token = token.Trim(), EncryptedApiToken = legacy.EncryptedApiToken,
+                            Info = new NovelAiAccountInfo
+                            {
+                                AnlasBalance = legacy.CachedAnlas,
+                                V5UsagePercent = legacy.CachedV5UsagePercent,
+                                V5UsageIsNegative = legacy.CachedV5UsageIsNegative,
+                                V5UsageTimeUntilNextPercentSeconds = legacy.CachedV5UsageTimeUntilNextPercentSeconds,
+                                TierName = legacy.SubscriptionTier ?? "", TierLevel = legacy.SubscriptionTierLevel,
+                                IsOpus = legacy.SubscriptionTierLevel >= 3,
+                                HasActiveSubscription = legacy.SubscriptionActive == true,
+                                ExpiresAt = legacy.SubscriptionExpiresAt,
+                            },
+                        }];
+                        if (!string.IsNullOrWhiteSpace(legacy.SecondaryEncryptedApiToken))
+                        {
+                            string secondary = DecryptToken(legacy.SecondaryEncryptedApiToken) ?? "";
+                            ApiTokenDecryptFailed |= secondary.Length == 0;
+                            CachedApiConfig.Accounts.Add(new ApiAccount
+                            {
+                                Token = secondary.Trim(),
+                                EncryptedApiToken = legacy.SecondaryEncryptedApiToken,
+                                IsEnabled = legacy.EnableGenerationTokenRotation,
+                                Info = new NovelAiAccountInfo
+                                {
+                                    AnlasBalance = legacy.SecondaryCachedAnlas,
+                                    V5UsagePercent = legacy.SecondaryCachedV5UsagePercent,
+                                    IsAccountInfoAvailable = false,
+                                },
+                            });
+                        }
                     }
                 }
             }
@@ -127,26 +193,19 @@ public class SettingsService
     /// <summary>保存设置到磁盘（通用设置与 API 凭证分别写入）</summary>
     public bool Save()
     {
+        lock (_saveLock)
         try
         {
             Directory.CreateDirectory(ConfigDir);
             Settings.Normalize();
 
-            var token = Settings.ApiToken;
-            Settings.ApiToken = null;
             var settingsJson = JsonSerializer.Serialize(Settings, JsonOptions);
-            Settings.ApiToken = token;
             File.WriteAllText(SettingsFilePath, settingsJson);
 
-            if (!string.IsNullOrWhiteSpace(token))
+            foreach (var account in Accounts)
             {
-                CachedApiConfig.EncryptedApiToken = EncryptToken(token);
-                CachedApiConfig.ApiToken = null;
-            }
-            else
-            {
-                CachedApiConfig.EncryptedApiToken = null;
-                CachedApiConfig.ApiToken = null;
+                if (!string.IsNullOrWhiteSpace(account.Token) && account.EncryptedApiToken == null)
+                    account.EncryptedApiToken = EncryptToken(account.Token);
             }
             var apiJson = JsonSerializer.Serialize(CachedApiConfig, JsonOptions);
             File.WriteAllText(ApiConfigFilePath, apiJson);
@@ -160,135 +219,44 @@ public class SettingsService
         }
     }
 
-    public bool IsGenerationTokenRotationEnabled => CachedApiConfig.EnableGenerationTokenRotation &&
-        !string.IsNullOrWhiteSpace(DecryptToken(CachedApiConfig.SecondaryEncryptedApiToken ?? string.Empty));
-    public string GetSecondaryGenerationToken() => DecryptToken(CachedApiConfig.SecondaryEncryptedApiToken ?? string.Empty) ?? string.Empty;
-    public int NextGenerationAccountIndex
+    private sealed class LegacyApiConfig
     {
-        get
-        {
-            lock (_generationTokenLock)
-                return IsGenerationTokenRotationEnabled ? Math.Abs(CachedApiConfig.NextGenerationAccountIndex % 2) : 0;
-        }
+        public LegacyApiConfig() { }
+        public string? ApiToken { get; set; }
+        public string? EncryptedApiToken { get; set; }
+        public string? SecondaryEncryptedApiToken { get; set; }
+        public bool EnableGenerationTokenRotation { get; set; }
+        public int? SecondaryCachedAnlas { get; set; }
+        public int? SecondaryCachedV5UsagePercent { get; set; }
+        public int? CachedAnlas { get; set; }
+        public int? CachedV5UsagePercent { get; set; }
+        public bool? CachedV5UsageIsNegative { get; set; }
+        public int? CachedV5UsageTimeUntilNextPercentSeconds { get; set; }
+        public string? SubscriptionTier { get; set; }
+        public int? SubscriptionTierLevel { get; set; }
+        public bool? SubscriptionActive { get; set; }
+        public string? SubscriptionExpiresAt { get; set; }
     }
-
-    public int ToggleNextGenerationAccount()
-    {
-        lock (_generationTokenLock)
-        {
-            if (!IsGenerationTokenRotationEnabled)
-                return 0;
-            CachedApiConfig.NextGenerationAccountIndex = NextGenerationAccountIndex == 0 ? 1 : 0;
-            Save();
-            return CachedApiConfig.NextGenerationAccountIndex;
-        }
-    }
-
-    public GenerationAccountSelection GetNextGenerationAccount()
-    {
-        lock (_generationTokenLock)
-        {
-            var primary = Settings.ApiToken;
-            var secondary = DecryptToken(CachedApiConfig.SecondaryEncryptedApiToken ?? string.Empty);
-            if (!CachedApiConfig.EnableGenerationTokenRotation || string.IsNullOrWhiteSpace(primary) || string.IsNullOrWhiteSpace(secondary))
-                return new GenerationAccountSelection(primary, "账号 A", 0);
-            var useSecondary = CachedApiConfig.NextGenerationAccountIndex % 2 == 1;
-            CachedApiConfig.NextGenerationAccountIndex = (CachedApiConfig.NextGenerationAccountIndex + 1) % 2;
-            Save();
-            return useSecondary
-                ? new GenerationAccountSelection(secondary, "账号 B", 1)
-                : new GenerationAccountSelection(primary, "账号 A", 0);
-        }
-    }
-
-    public GenerationAccountSelection GetGenerationAccount(int index)
-    {
-        lock (_generationTokenLock)
-        {
-            var primary = Settings.ApiToken;
-            var secondary = DecryptToken(CachedApiConfig.SecondaryEncryptedApiToken ?? string.Empty);
-            if (index == 1 && IsGenerationTokenRotationEnabled)
-                return new GenerationAccountSelection(secondary, "账号 B", 1);
-            return new GenerationAccountSelection(primary, "账号 A", 0);
-        }
-    }
-    public void SetGenerationTokenRotation(bool enabled, string secondaryToken)
-    {
-        lock (_generationTokenLock)
-        {
-            var normalizedSecondaryToken = secondaryToken.Trim();
-            var previousSecondaryToken = DecryptToken(CachedApiConfig.SecondaryEncryptedApiToken ?? string.Empty) ?? string.Empty;
-            bool secondaryTokenChanged = !string.Equals(previousSecondaryToken, normalizedSecondaryToken, StringComparison.Ordinal);
-            CachedApiConfig.EnableGenerationTokenRotation = enabled;
-            CachedApiConfig.SecondaryEncryptedApiToken = string.IsNullOrWhiteSpace(normalizedSecondaryToken) ? null : EncryptToken(normalizedSecondaryToken);
-            CachedApiConfig.NextGenerationAccountIndex = 0;
-            if (secondaryTokenChanged)
-            {
-                CachedApiConfig.SecondaryCachedAnlas = null;
-                CachedApiConfig.SecondaryCachedV5UsagePercent = null;
-            }
-            Save();
-        }
-    }
-
-    /// <summary>更新缓存的账户信息并写入 apiconfig.json</summary>
-    public void UpdateCachedAccountInfo(
-        int? anlas,
-        int? v5UsagePercent,
-        string? tier,
-        int? tierLevel,
-        bool? active,
-        string? expiresAt,
-        int? v5UsageTimeUntilNextPercentSeconds)
-    {
-        CachedApiConfig.CachedAnlas = anlas;
-        CachedApiConfig.CachedV5UsagePercent = v5UsagePercent;
-        CachedApiConfig.CachedV5UsageTimeUntilNextPercentSeconds = v5UsageTimeUntilNextPercentSeconds;
-        CachedApiConfig.SubscriptionTier = tier;
-        CachedApiConfig.SubscriptionTierLevel = tierLevel;
-        CachedApiConfig.SubscriptionActive = active;
-        CachedApiConfig.SubscriptionExpiresAt = expiresAt;
-        Save();
-    }
-
-    public void UpdateCachedSecondaryAccountInfo(int? anlas, int? v5UsagePercent)
-    {
-        CachedApiConfig.SecondaryCachedAnlas = anlas;
-        CachedApiConfig.SecondaryCachedV5UsagePercent = v5UsagePercent;
-        Save();
-    }
-}
-
-public sealed record GenerationAccountSelection(string? Token, string Label, int Index);
-
-/// <summary>API 凭证与账户缓存信息</summary>
-public class ApiConfig
-{
-    // Changing the numbers here won't do anything that affects the your account, nice try though.
-    public string? ApiToken { get; set; }
-    public string? EncryptedApiToken { get; set; }
-    public string? SecondaryEncryptedApiToken { get; set; }
-    public bool EnableGenerationTokenRotation { get; set; }
-    public int NextGenerationAccountIndex { get; set; }
-    public int? CachedAnlas { get; set; }
-    public int? CachedV5UsagePercent { get; set; }
-    public int? CachedV5UsageTimeUntilNextPercentSeconds { get; set; }
-    public string? SubscriptionTier { get; set; }
-    public int? SubscriptionTierLevel { get; set; }
-    public bool? SubscriptionActive { get; set; }
-    public string? SubscriptionExpiresAt { get; set; }
-    public int? SecondaryCachedAnlas { get; set; }
-    public int? SecondaryCachedV5UsagePercent { get; set; }
 }
 
 public class AppSettings
 {
-    [JsonIgnore]
-    public string? ApiToken { get; set; }
+    public const double DefaultHistorySidebarWidth = 260;
+    public const double MinHistorySidebarWidth = 200;
+    public const double MaxHistorySidebarWidth = 600;
+    public const double DefaultGalleryThumbnailHeight = 140;
+    public const double MinGalleryThumbnailHeight = 80;
+    public const double MaxGalleryThumbnailHeight = 320;
+
+    public double HistorySidebarWidth { get; set; } = DefaultHistorySidebarWidth;
+    public double GalleryThumbnailHeight { get; set; } = DefaultGalleryThumbnailHeight;
+    public ApiCallMode ApiCallMode { get; set; } = ApiCallMode.RoundRobin;
     public string ApiBaseUrl { get; set; } = "";
     public bool WeightHighlight { get; set; } = true;
     public bool AutoComplete { get; set; } = true;
     public bool RememberPromptAndParameters { get; set; } = true;
+    public double PromptEditorHeight { get; set; }
+    public double StylePromptEditorHeight { get; set; }
     public bool SuperDropEnabled { get; set; } = true;
     public bool ScrollHistoryToTopAfterGeneration { get; set; } = true;
     public bool NewImageDeleteProtection { get; set; } = true;
@@ -322,7 +290,6 @@ public class AppSettings
     public double EnhanceUpscaleAmount { get; set; } = 1.5;
     public bool EnhanceUseMaxUpscale { get; set; }
     public bool UseNovelAiUpscale { get; set; }
-    public int NovelAiUpscaleScale { get; set; } = 4;
     public OnnxPerformanceSettings OnnxPerformance { get; set; } = null!;
     public PostEffectsPerformanceSettings PostEffectsPerformance { get; set; } = null!;
     public ReverseTaggerSettings ReverseTagger { get; set; } = new();
@@ -330,8 +297,6 @@ public class AppSettings
     public NAIParameters InpaintParameters { get; set; } = new() { Model = NAIParameters.DefaultInpaintModel };
     public NAIParameters I2IDenoiseParameters { get; set; } = new() { Model = NAIParameters.DefaultI2IDenoiseModel, DenoiseStrength = 0.7, DenoiseNoise = 0 };
     public RememberedPromptState RememberedPrompts { get; set; } = new();
-    public double PromptEditorHeight { get; set; }
-    public double StylePromptEditorHeight { get; set; }
     public int RememberedCustomWidth { get; set; } = 832;
     public int RememberedCustomHeight { get; set; } = 1216;
     public AutomationSettings Automation { get; set; } = new();
@@ -341,7 +306,14 @@ public class AppSettings
 
     public void Normalize()
     {
+        HistorySidebarWidth = double.IsFinite(HistorySidebarWidth)
+            ? Math.Clamp(HistorySidebarWidth, MinHistorySidebarWidth, MaxHistorySidebarWidth)
+            : DefaultHistorySidebarWidth;
+        GalleryThumbnailHeight = double.IsFinite(GalleryThumbnailHeight)
+            ? Math.Clamp(GalleryThumbnailHeight, MinGalleryThumbnailHeight, MaxGalleryThumbnailHeight)
+            : DefaultGalleryThumbnailHeight;
         ApiBaseUrl = NormalizeApiBaseUrl(ApiBaseUrl);
+        if (!Enum.IsDefined(ApiCallMode)) ApiCallMode = ApiCallMode.RoundRobin;
         if (!string.IsNullOrWhiteSpace(LanguageCode))
             LanguageCode = LocalizationService.NormalizeLanguageCode(LanguageCode);
         AppearanceTransparency = AppearanceTransparency switch
@@ -355,15 +327,14 @@ public class AppSettings
             _ => "RecycleBin",
         };
         EnhanceMagnitude = Math.Clamp(EnhanceMagnitude, 1, 5);
-        EnhanceStrength = Math.Clamp(EnhanceStrength, 0.01, 0.99);
-        EnhanceNoise = Math.Clamp(EnhanceNoise, 0, 0.99);
-        EnhanceUpscaleAmount = EnhanceUpscaleAmount switch
+        EnhanceStrength = double.IsFinite(EnhanceStrength) ? Math.Clamp(EnhanceStrength, 0.01, 0.99) : 0.5;
+        EnhanceNoise = double.IsFinite(EnhanceNoise) ? Math.Clamp(EnhanceNoise, 0, 0.99) : 0;
+        EnhanceUpscaleAmount = double.IsFinite(EnhanceUpscaleAmount) ? EnhanceUpscaleAmount switch
         {
             >= 1.75 => 2.0,
             >= 1.25 => 1.5,
             _ => 1.0,
-        };
-        NovelAiUpscaleScale = NovelAiUpscaleScale == 2 ? 2 : 4;
+        } : 1.5;
         OnnxPerformance ??= new()
         {
             UnloadModelAfterInference = ReverseTagger.UnloadModelAfterInference,
@@ -410,7 +381,7 @@ public class AppSettings
 public class OnnxPerformanceSettings
 {
     public string DevicePreference { get; set; } = "Gpu";
-    public bool UnloadModelAfterInference { get; set; } = true;
+    public bool UnloadModelAfterInference { get; set; }
 
     [JsonIgnore]
     public bool PreferCpu =>
@@ -475,47 +446,5 @@ public class ReverseTaggerSettings
     public bool ReplaceUnderscoresWithSpaces { get; set; } = true;
     public double GeneralThreshold { get; set; } = 0.7;
     public double CharacterThreshold { get; set; } = 0.9;
-    public bool UnloadModelAfterInference { get; set; } = true;
-}
-
-public class NAIParameters
-{
-    public const string DefaultGenerationModel = "nai-diffusion-5-full";
-    public const string DefaultInpaintModel = "nai-diffusion-4-5-full-inpainting";
-    public const string DefaultI2IDenoiseModel = "nai-diffusion-4-5-full";
-
-    public string Model { get; set; } = DefaultGenerationModel;
-    public string Sampler { get; set; } = "k_euler_ancestral";
-    public string Schedule { get; set; } = "karras";
-    public double Scale { get; set; } = 3.0;
-    public double CfgRescale { get; set; } = 0;
-    public bool Sm { get; set; }
-    public bool Variety { get; set; } = false;
-    public bool QualityToggle { get; set; } = true;
-    public bool TagHintTransparentBackground { get; set; } = true;
-    public bool StraightAlpha { get; set; } = false;
-    public int Steps { get; set; } = 28;
-    public long Seed { get; set; } = 0;
-    public int UcPreset { get; set; } = 0;
-    public double DenoiseStrength { get; set; } = 0.7;
-    public double DenoiseNoise { get; set; } = 0;
-
-    public NAIParameters Clone() => new()
-    {
-        Model = Model,
-        Sampler = Sampler,
-        Schedule = Schedule,
-        Scale = Scale,
-        CfgRescale = CfgRescale,
-        Sm = Sm,
-        Variety = Variety,
-        QualityToggle = QualityToggle,
-        TagHintTransparentBackground = TagHintTransparentBackground,
-        StraightAlpha = StraightAlpha,
-        Steps = Steps,
-        Seed = Seed,
-        UcPreset = UcPreset,
-        DenoiseStrength = DenoiseStrength,
-        DenoiseNoise = DenoiseNoise,
-    };
+    public bool UnloadModelAfterInference { get; set; }
 }

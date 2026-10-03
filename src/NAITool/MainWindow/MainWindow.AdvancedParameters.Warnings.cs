@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Text;
 using System.Text.Json;
@@ -116,6 +116,7 @@ public sealed partial class MainWindow
         ApplyWarningStyle(NbMaxWidth, level);
         ApplyWarningStyle(NbMaxHeight, level);
         UpdateAdvSizeWarningVisuals();
+        RefreshSizePresetMenuStates();
         UpdateGenerateButtonWarning();
     }
 
@@ -295,26 +296,22 @@ public sealed partial class MainWindow
             return 0;
         }
 
-        bool useMax = _settings.Settings.EnhanceUseMaxUpscale &&
-            CanUseMaxEnhance(_settings.Settings.GenParameters.Model, width, height);
-        var output = GetEnhanceOutputDimensions(width, height,
-            _settings.Settings.EnhanceUpscaleAmount, useMax);
-        return EstimateGenEnhanceAnlasCost(output.Width, output.Height);
-    }
-
-    private int EstimateGenEnhanceAnlasCost(int width, int height)
-    {
-        return EstimateGenEnhanceAnlasCost(
-            width,
-            height,
-            _settings.Settings.EnhanceStrength,
-            _settings.Settings.EnhanceNoise);
+        var current = _settings.Settings;
+        var amounts = EnhanceRules.GetAvailableAmounts(width, height);
+        if (amounts.Count == 0) return 0;
+        bool useMax = current.EnhanceUseMaxUpscale && EnhanceRules.CanUseMax(current.GenParameters.Model, width, height);
+        var output = EnhanceRules.GetOutputDimensions(width, height,
+            EnhanceRules.GetPreferredAmount(amounts, current.EnhanceUpscaleAmount), useMax);
+        var values = current.EnhanceShowIndividualSettings
+            ? (current.EnhanceStrength, current.EnhanceNoise)
+            : EnhanceRules.GetMagnitudeValues(current.EnhanceMagnitude);
+        return EstimateGenEnhanceAnlasCost(output.Width, output.Height, values.Item1, values.Item2);
     }
 
     private int EstimateGenEnhanceAnlasCost(int width, int height, double strength, double noise)
     {
         var parameters = CreateGenEnhanceParameters(_settings.Settings.GenParameters, strength, noise);
-        return EstimatePromptRequestAnlasCost(parameters, parameters.Model, width, height);
+        return EstimatePromptRequestAnlasCost(parameters, parameters.Model, width, height, imageToImageOverride: true);
     }
 
     private void ApplyGoldAccentResources(ResourceDictionary resources)
@@ -383,6 +380,7 @@ public sealed partial class MainWindow
 
     private void UpdateGenerateButtonWarning()
     {
+        UpdateUpscaleStartButtonState();
         if (IsAnyGenerateLoopRunning() || BtnGenerate == null || this.Content == null) return;
         UpdateBtnGenerateForApiKey();
         bool warn = EstimateCurrentRequestAnlasCost() > 0;
@@ -438,8 +436,11 @@ public sealed partial class MainWindow
     private void UpdateBtnGenerateForApiKey()
     {
         if (IsAnyGenerateLoopRunning()) return;
-        BtnGenerate.IsEnabled = _activeGenerationCount < (_settings.IsGenerationTokenRotationEnabled ? 2 : 1);
-        bool hasKey = !string.IsNullOrEmpty(_settings.Settings.ApiToken);
+        RefreshLocalGenerationAccountStatus();
+        BtnGenerate.IsEnabled = _currentMode == AppMode.ImageGeneration
+            ? _activeLocalGenerationCount < LocalGenerationConcurrency
+            : !_generateRequestRunning;
+        bool hasKey = _settings.HasApiTokens;
         var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         if (hasKey && _anlasRefreshRunning && !_anlasInitialFetchDone)
         {
@@ -449,9 +450,6 @@ public sealed partial class MainWindow
             BtnGenerate.IsEnabled = false;
             return;
         }
-
-        if (!IsAnyGenerateLoopRunning())
-            BtnGenerate.IsEnabled = _activeGenerationCount < (_settings.IsGenerationTokenRotationEnabled ? 2 : 1);
 
         if (hasKey)
         {

@@ -116,8 +116,13 @@
                 <Setter Property="HorizontalAlignment" Value="Center"/>
                 <Setter Property="VerticalAlignment" Value="Center"/>
             </Style>
-            <DataTemplate x:Key="HistorySeparatorTemplate" x:DataType="local:HistoryListItem">
-                <Grid Margin="8,10,8,4">
+            <Style x:Key="HistoryFavoriteIconStyle" TargetType="FontIcon">
+                <Setter Property="FontFamily" Value="{StaticResource SymbolThemeFontFamily}"/>
+                <Setter Property="FontSize" Value="16"/>
+                <Setter Property="Foreground" Value="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
+            </Style>
+            <DataTemplate x:Key="HistorySeparatorTemplate" x:DataType="local:HistoryRow">
+                <Grid Height="32" Margin="8,0">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
@@ -132,6 +137,7 @@
                     <TextBlock Grid.Column="1"
                                Text="{x:Bind DateLabel}"
                                FontSize="12"
+                               VerticalAlignment="Center"
                                Foreground="Gray"/>
                     <Border Grid.Column="2"
                             Height="1"
@@ -146,20 +152,23 @@
                         Background="Transparent"
                         CornerRadius="4"
                         Padding="2"
-                        Margin="8,0,8,0"
+                        Margin="8,2,8,2"
+                        Width="{x:Bind ThumbnailWidth, Mode=OneWay}"
                         Tag="{x:Bind FilePath, Mode=OneWay}"
                         PointerPressed="OnHistoryItemClick"
+                        PointerEntered="OnHistoryThumbnailPointerEntered"
+                        PointerExited="OnHistoryThumbnailPointerExited"
                         Loaded="OnHistoryThumbnailHostLoaded"
+                        Unloaded="OnHistoryThumbnailHostUnloaded"
                         DataContextChanged="OnHistoryThumbnailHostDataContextChanged">
-                    <Grid HorizontalAlignment="Center">
+                    <Grid HorizontalAlignment="Stretch">
                         <Border x:Name="HistoryThumbnailPlaceholder"
-                                Width="{x:Bind ThumbnailWidth, Mode=OneWay}"
                                 Height="{x:Bind ThumbnailHeight, Mode=OneWay}"
                                 CornerRadius="8"
                                 Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
                                 BorderBrush="Transparent"
                                 BorderThickness="0"
-                                HorizontalAlignment="Center">
+                                HorizontalAlignment="Stretch">
                             <Grid>
                                 <Border Background="{StaticResource HistoryThumbnailGlassOverlayBrush}"
                                         CornerRadius="8"
@@ -169,6 +178,7 @@
                                         BorderThickness="1"
                                         Background="Transparent"
                                         IsHitTestVisible="False"/>
+                                <FontIcon Glyph="&#xEB9F;" Visibility="Collapsed" FontSize="24"/>
                                 <ProgressRing IsActive="True"
                                               Width="28"
                                               Height="28"
@@ -177,19 +187,42 @@
                             </Grid>
                         </Border>
                         <Image x:Name="HistoryThumbnailImage"
-                               Width="{x:Bind ThumbnailWidth, Mode=OneWay}"
                                Height="{x:Bind ThumbnailHeight, Mode=OneWay}"
                                Stretch="Uniform"
-                               HorizontalAlignment="Center"
+                               HorizontalAlignment="Stretch"
                                Loaded="OnHistoryThumbnailImageLoaded"
                                Unloaded="OnHistoryThumbnailImageUnloaded"
                                DataContextChanged="OnHistoryThumbnailImageDataContextChanged"/>
+                        <Button Width="28" Height="28" MinWidth="0" MinHeight="0"
+                                Padding="0" Margin="4" CornerRadius="6"
+                                HorizontalAlignment="Right" VerticalAlignment="Top"
+                                Background="Transparent" BorderBrush="Transparent"
+                                Opacity="0" IsHitTestVisible="False"
+                                Loaded="OnHistoryFavoriteLoaded" Unloaded="OnHistoryFavoriteUnloaded"
+                                DataContextChanged="OnHistoryFavoriteDataContextChanged"
+                                GotFocus="OnHistoryFavoriteFocusChanged" LostFocus="OnHistoryFavoriteFocusChanged"
+                                Click="OnHistoryFavoriteClick">
+                            <Button.Resources>
+                                <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="Transparent"/>
+                                <SolidColorBrush x:Key="ButtonBorderBrushDisabled" Color="Transparent"/>
+                            </Button.Resources>
+                            <FontIcon Style="{StaticResource HistoryFavoriteIconStyle}" Glyph="&#xE734;"/>
+                        </Button>
                     </Grid>
                 </Border>
             </DataTemplate>
-            <local:HistoryItemTemplateSelector x:Key="HistoryTemplateSelector"
-                                               SeparatorTemplate="{StaticResource HistorySeparatorTemplate}"
-                                               ThumbnailTemplate="{StaticResource HistoryThumbnailTemplate}"/>
+            <DataTemplate x:Key="HistoryRowTemplate" x:DataType="local:HistoryRow">
+                <ItemsControl ItemsSource="{x:Bind Items}" ItemTemplate="{StaticResource HistoryThumbnailTemplate}">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <StackPanel Orientation="Horizontal"/>
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                </ItemsControl>
+            </DataTemplate>
+            <local:HistoryRowTemplateSelector x:Key="HistoryTemplateSelector"
+                                             SeparatorTemplate="{StaticResource HistorySeparatorTemplate}"
+                                             RowTemplate="{StaticResource HistoryRowTemplate}"/>
             </ResourceDictionary>
         </Grid.Resources>
         <Grid.RowDefinitions>
@@ -792,6 +825,68 @@
                                     </Grid>
                                 </Border>
                             </Button>
+                            <Button x:Name="WorkspaceModeGalleryItem"
+                                    Style="{StaticResource WorkspaceModeCardButtonStyle}"
+                                    Tag="Gallery"
+                                    PointerExited="OnWorkspaceModeCardPointerExited"
+                                    PointerReleased="OnWorkspaceModeCardPointerReleased"
+                                    PointerCaptureLost="OnWorkspaceModeCardPointerCaptureLost"
+                                    Click="OnWorkspaceModeMenuItemClick">
+                                <Border x:Name="WorkspaceModeGalleryCard"
+                                        BorderThickness="1"
+                                        CornerRadius="8"
+                                        Padding="10"
+                                        Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+                                        BorderBrush="Transparent"
+                                        PointerEntered="OnWorkspaceModeCardPointerEntered"
+                                        PointerExited="OnWorkspaceModeCardPointerExited">
+                                    <Grid ColumnSpacing="10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="28"/>
+                                            <ColumnDefinition Width="*" MinWidth="0"/>
+                                            <ColumnDefinition Width="18"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Border x:Name="WorkspaceModeGalleryHover"
+                                                Grid.ColumnSpan="3"
+                                                Margin="-10"
+                                                Background="{ThemeResource WorkspaceModeCardHoverBrush}"
+                                                CornerRadius="8"
+                                                IsHitTestVisible="False"
+                                                Opacity="0"/>
+                                        <Border Width="28"
+                                                Height="28"
+                                                CornerRadius="8"
+                                                Background="{ThemeResource ControlFillColorSecondaryBrush}">
+                                            <FontIcon x:Name="WorkspaceModeGalleryIcon"
+                                                      Style="{StaticResource WorkspaceModeCardIconStyle}"
+                                                      Glyph="&#xE7B8;"/>
+                                        </Border>
+                                        <StackPanel Grid.Column="1"
+                                                    Spacing="4"
+                                                    VerticalAlignment="Top">
+                                            <TextBlock x:Name="WorkspaceModeGalleryTitle"
+                                                       FontSize="13"
+                                                       FontWeight="SemiBold"
+                                                       TextWrapping="NoWrap"
+                                                       TextTrimming="CharacterEllipsis"/>
+                                            <TextBlock x:Name="WorkspaceModeGalleryDescription"
+                                                       FontSize="12"
+                                                       LineHeight="17"
+                                                       MaxLines="3"
+                                                       TextWrapping="Wrap"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                        </StackPanel>
+                                        <FontIcon x:Name="WorkspaceModeGalleryCheck"
+                                                  Grid.Column="2"
+                                                  FontFamily="{StaticResource SymbolThemeFontFamily}"
+                                                  FontSize="15"
+                                                  Glyph="&#xE73E;"
+                                                  Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                                                  Visibility="Collapsed"/>
+                                    </Grid>
+                                </Border>
+                            </Button>
                         </StackPanel>
                     </Flyout>
                 </Button.Flyout>
@@ -799,12 +894,12 @@
         </Grid>
 
         <!-- ════════════ 主内容 ════════════ -->
-        <Grid x:Name="MainContentGrid" Grid.Row="1">
+        <Grid x:Name="MainContentGrid" Grid.Row="1" SizeChanged="OnHistorySidebarContainerSizeChanged">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="300"/>
                 <ColumnDefinition Width="1"/>
                 <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="260"/>
+                <ColumnDefinition x:Name="RightSidebarColumn" Width="260"/>
             </Grid.ColumnDefinitions>
 
             <!-- ═══ 左侧栏（生图/重绘） ═══ -->
@@ -870,27 +965,12 @@
                                         </StackPanel>
                                     </Button>
                                 </Grid>
-                                <StackPanel Orientation="Vertical" Spacing="2">
-                                    <TextBlock x:Name="TxtAccountAStatus" Text="A：空闲 · 完成 0 · --◇ · V5 --%"
-                                               FontSize="12" Foreground="{ThemeResource SystemControlHighlightAccentBrush}"/>
-                                    <TextBlock x:Name="TxtAccountBStatus" Text="B：未启用"
-                                               FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                                    <Button x:Name="BtnSwapGenerationAccountOrder"
-                                            Style="{StaticResource SubtleButtonStyle}"
-                                            Visibility="Collapsed"
-                                            HorizontalAlignment="Left"
-                                            Padding="4,1"
-                                            MinWidth="0"
-                                            MinHeight="0"
-                                            Click="OnSwapGenerationAccountOrder">
-                                        <TextBlock x:Name="TxtGenerationAccountOrder"
-                                                   Text="切换顺序 · 下次 A→B"
-                                                   FontSize="11"
-                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                                    </Button>
-                                </StackPanel>
                                 <ComboBox x:Name="CboModel"
                                           HorizontalAlignment="Stretch"/>
+                                <TextBlock x:Name="TxtLocalGenerationAccounts" FontSize="11"
+                                           TextWrapping="Wrap"/>
+                                <Button x:Name="BtnLocalAccountOrder" Content="切换账号顺序"
+                                        HorizontalAlignment="Stretch" Click="OnLocalAccountOrder"/>
                             </StackPanel>
 
                             <Grid x:Name="PromptTabRow" Grid.Row="1" ColumnSpacing="8"
@@ -1137,10 +1217,15 @@
                             </Grid>
 
                             <StackPanel Spacing="4">
-                                <Grid>
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
                                     <TextBlock x:Name="TxtSizeLabel" Text="" VerticalAlignment="Center"
                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                                    <Button x:Name="BtnSizePresets" HorizontalAlignment="Right"
+                                    <Button x:Name="BtnSizePresets" Grid.Column="1"
+                                            Style="{StaticResource SubtleButtonStyle}"
                                             Padding="8,3" MinHeight="26" Click="OnOpenSizePresets"/>
                                 </Grid>
                                 <Grid x:Name="MaxSizePanel" Visibility="Collapsed">
@@ -1178,15 +1263,14 @@
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <NumberBox x:Name="NbSeed"
-                                           Grid.Column="0"
-                                           Minimum="0" Value="0"
-                                           SpinButtonPlacementMode="Compact">
-                                    <NumberBox.Header>
-                            <TextBlock x:Name="TxtSeedLabel" Text=""
+                                <controls:SeedInput x:Name="NbSeed"
+                                                    Grid.Column="0"
+                                                    Value="0">
+                                    <controls:SeedInput.Header>
+                                        <TextBlock x:Name="TxtSeedLabel" Text=""
                                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                                    </NumberBox.Header>
-                                </NumberBox>
+                                    </controls:SeedInput.Header>
+                                </controls:SeedInput>
                                 <Button x:Name="BtnSeedRandomize" Grid.Column="1" Click="OnSeedRandomize"
                                     ToolTipService.ToolTip=""
                                         VerticalAlignment="Bottom" Width="32" Height="32"
@@ -1243,8 +1327,14 @@
                         <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
 
-                    <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto">
-                        <StackPanel Padding="12" Spacing="10">
+                    <ScrollViewer x:Name="InspectMetadataScroller" Grid.Row="0"
+                                  VerticalScrollBarVisibility="Auto"
+                                  HorizontalScrollMode="Disabled"
+                                  HorizontalScrollBarVisibility="Disabled"
+                                  HorizontalContentAlignment="Stretch"
+                                  SizeChanged="OnInspectPromptLayoutSizeChanged">
+                        <StackPanel x:Name="InspectMetadataLayout" Padding="12" Spacing="10"
+                                    SizeChanged="OnInspectPromptLayoutSizeChanged">
                             <TextBlock x:Name="InspectPlaceholder"
                           Text=""
                                        Foreground="{ThemeResource TextFillColorTertiaryBrush}"
@@ -1252,6 +1342,13 @@
                                        HorizontalAlignment="Center"
                                        TextAlignment="Center"
                                        Margin="0,20,0,0"/>
+
+                            <StackPanel x:Name="InspectModelPanel" Visibility="Collapsed" Spacing="4">
+                                <TextBlock x:Name="TxtInspectModelLabel" Text=""
+                                           Style="{StaticResource InspectCaptionStyle}"/>
+                                <TextBox x:Name="TxtInspectModel" IsReadOnly="True"
+                                         TextWrapping="Wrap" MaxHeight="96"/>
+                            </StackPanel>
 
                             <TextBox x:Name="TxtInspectRawMeta" Visibility="Collapsed"
                                      IsReadOnly="True" AcceptsReturn="True"
@@ -1264,7 +1361,8 @@
                                            Style="{StaticResource CaptionTextBlockStyle}"/>
                                 <TextBox x:Name="TxtInspectPositive" IsReadOnly="True"
                                          AcceptsReturn="True" TextWrapping="Wrap"
-                                         MaxHeight="160"/>
+                                         Height="240" MinHeight="240"
+                                         ScrollViewer.VerticalScrollBarVisibility="Auto"/>
 
                                 <StackPanel x:Name="InspectCharPanel" Spacing="4" Visibility="Collapsed"/>
 
@@ -1273,7 +1371,8 @@
                                            Style="{StaticResource CaptionTextBlockStyle}"/>
                                 <TextBox x:Name="TxtInspectNegative" IsReadOnly="True"
                                          AcceptsReturn="True" TextWrapping="Wrap"
-                                         MaxHeight="120"/>
+                                         Height="160" MinHeight="160"
+                                         ScrollViewer.VerticalScrollBarVisibility="Auto"/>
 
                                 <StackPanel x:Name="InspectCharNegPanel" Spacing="4" Visibility="Collapsed"/>
 
@@ -1337,22 +1436,22 @@
                             BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
                             BorderThickness="0,1,0,0">
                         <StackPanel Spacing="6">
-                            <Button x:Name="BtnSendToGen" Click="OnSendMetadataToGen"
+                            <Button x:Name="BtnInspectTagger" Click="OnInspectTagger"
                                     IsEnabled="False"
                                     HorizontalAlignment="Stretch"
                                     Style="{StaticResource AccentButtonStyle}">
                                 <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                    <SymbolIcon x:Name="BtnSendToGenIcon" Symbol="Send" VerticalAlignment="Center"/>
-                                <TextBlock x:Name="BtnSendToGenText" Text="" VerticalAlignment="Center"/>
+                                    <SymbolIcon Symbol="Tag" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="TxtInspectTagger" Text="" VerticalAlignment="Center"/>
                                 </StackPanel>
                             </Button>
-                            <Button x:Name="BtnSendInspectToI2I" Click="OnSendInspectToI2I"
+                            <Button x:Name="BtnInspectImport" Click="OnInspectImport"
                                     IsEnabled="False"
                                 HorizontalAlignment="Stretch"
                                 Style="{StaticResource AccentButtonStyle}">
                                 <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                                     <FontIcon FontFamily="{StaticResource SymbolThemeFontFamily}" Glyph="&#xE8B9;" VerticalAlignment="Center"/>
-                                <TextBlock x:Name="TxtSendInspectToI2I" Text="" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="TxtInspectImport" Text="" VerticalAlignment="Center"/>
                                 </StackPanel>
                             </Button>
                         </StackPanel>
@@ -1424,14 +1523,13 @@
 
                     <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto">
                         <StackPanel Padding="12" Spacing="10">
-                            <TextBlock Text="超分来源"
+                            <TextBlock x:Name="TxtUpscaleProviderLabel"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                             <ComboBox x:Name="CboUpscaleProvider" HorizontalAlignment="Stretch"
                                       SelectionChanged="OnUpscaleProviderChanged">
-                                <ComboBoxItem Content="本地 ONNX（免费）" Tag="local"/>
-                                <ComboBoxItem Content="NovelAI 官方（可能消耗 Anlas）" Tag="novelai"/>
+                                <ComboBoxItem x:Name="UpscaleProviderLocalItem" Tag="local"/>
+                                <ComboBoxItem x:Name="UpscaleProviderOfficialItem" Tag="novelai"/>
                             </ComboBox>
-
                             <StackPanel x:Name="PanelLocalUpscaleOptions" Spacing="10">
                                 <TextBlock x:Name="TxtUpscaleModelLabel" Text=""
                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
@@ -1464,19 +1562,12 @@
                                              KeyDown="OnUpscaleScaleInputKeyDown"/>
                                 </Grid>
                             </StackPanel>
-
-                            <StackPanel x:Name="PanelNovelAiUpscaleOptions" Spacing="8" Visibility="Collapsed">
-                                <TextBlock Text="官方倍率"
-                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                                <ComboBox x:Name="CboNovelAiUpscaleScale" HorizontalAlignment="Stretch"
-                                          SelectionChanged="OnNovelAiUpscaleScaleChanged">
-                                    <ComboBoxItem Content="2×" Tag="2"/>
-                                    <ComboBoxItem Content="4×" Tag="4"/>
-                                </ComboBox>
-                                <InfoBar Severity="Warning" IsOpen="True" IsClosable="False"
-                                         Title="付费服务"
-                                         Message="使用 NovelAI 官方接口；开始前会再次确认，实际扣费按账号订阅与图片尺寸决定。"/>
-                            </StackPanel>
+                            <TextBlock x:Name="TxtOfficialUpscaleScale" Text="2×"
+                                       Visibility="Collapsed"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            <TextBlock x:Name="TxtUpscaleValidation" Visibility="Collapsed"
+                                       TextWrapping="Wrap"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
 
                             <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                                     CornerRadius="4" Padding="10,8">
@@ -1787,12 +1878,39 @@
                     <TextBlock x:Name="TxtHistoryTitle" Grid.Row="0" Text="" Margin="12,10,12,6"
                                Style="{StaticResource CaptionTextBlockStyle}"
                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                    <CalendarDatePicker x:Name="HistoryDatePicker" Grid.Row="1"
-                                        PlaceholderText=""
-                                        Margin="8,0,8,6"
-                                        HorizontalAlignment="Stretch"
-                                        DateChanged="OnHistoryDateChanged"
-                                        CalendarViewDayItemChanging="OnHistoryCalendarDayItemChanging"/>
+                    <Grid Grid.Row="1" Margin="8,0,8,6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition x:Name="HistoryDateColumn" Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition x:Name="HistoryToolbarSpacer" Width="0"/>
+                        </Grid.ColumnDefinitions>
+                        <CalendarDatePicker x:Name="HistoryDatePicker"
+                                            PlaceholderText=""
+                                            MinWidth="0"
+                                            HorizontalAlignment="Stretch"
+                                            VerticalAlignment="Center"
+                                            DateChanged="OnHistoryDateChanged"
+                                            CalendarViewDayItemChanging="OnHistoryCalendarDayItemChanging"/>
+                        <StackPanel x:Name="GalleryImageSizeControl" Grid.Column="1"
+                                    Orientation="Horizontal" Spacing="10" Margin="24,0,0,0"
+                                    VerticalAlignment="Center" Visibility="Collapsed">
+                            <FontIcon FontFamily="{StaticResource SymbolThemeFontFamily}"
+                                      Glyph="&#xE71F;" FontSize="16"
+                                      Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            <Slider x:Name="GalleryImageSizeSlider" Width="180" MinWidth="0"
+                                    VerticalAlignment="Center"
+                                    StepFrequency="10" SmallChange="10" LargeChange="40"
+                                    IsThumbToolTipEnabled="False"/>
+                            <FontIcon FontFamily="{StaticResource SymbolThemeFontFamily}"
+                                      Glyph="&#xE8A3;" FontSize="16"
+                                      Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                        </StackPanel>
+                        <CheckBox x:Name="ChkGalleryFavoritesOnly" Grid.Column="2"
+                                  Margin="24,0,0,0" VerticalAlignment="Center"
+                                  Visibility="Collapsed" IsEnabled="False"
+                                  Checked="OnGalleryFavoritesOnlyChanged" Unchecked="OnGalleryFavoritesOnlyChanged"/>
+                    </Grid>
                     <TextBlock x:Name="HistoryEmptyState" Grid.Row="2"
                                Text=""
                                Visibility="Collapsed"
@@ -1803,17 +1921,19 @@
                               Visibility="Collapsed"
                               SelectionMode="None"
                               IsItemClickEnabled="False"
+                              SizeChanged="OnHistoryListSizeChanged"
                               Loaded="OnHistoryListViewLoaded"
                               Unloaded="OnHistoryListViewUnloaded"
                               ItemTemplateSelector="{StaticResource HistoryTemplateSelector}"
                               ScrollViewer.VerticalScrollBarVisibility="Auto"
+                              ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                              ScrollViewer.HorizontalScrollMode="Disabled"
                               Padding="0,0,0,8">
-                        <ListView.ItemContainerTransitions>
-                            <TransitionCollection>
-                                <AddDeleteThemeTransition/>
-                                <ReorderThemeTransition/>
-                            </TransitionCollection>
-                        </ListView.ItemContainerTransitions>
+                        <ListView.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <ItemsStackPanel Orientation="Vertical" ItemsUpdatingScrollMode="KeepItemsInView"/>
+                            </ItemsPanelTemplate>
+                        </ListView.ItemsPanel>
                         <ListView.ItemContainerStyle>
                             <Style TargetType="ListViewItem">
                                 <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
@@ -1826,6 +1946,20 @@
                     </ListView>
                 </Grid>
             </Border>
+
+            <local:ResizeHandle x:Name="HistoryResizeHandle" Grid.Column="2"
+                                Width="8" HorizontalAlignment="Right" Background="Transparent"
+                                PointerPressed="OnHistoryResizePressed"
+                                PointerMoved="OnHistoryResizeMoved"
+                                PointerReleased="OnHistoryResizeReleased"
+                                PointerCanceled="OnHistoryResizeReleased"
+                                PointerCaptureLost="OnHistoryResizeReleased"
+                                PointerEntered="OnHistoryResizeEntered"
+                                PointerExited="OnHistoryResizeExited">
+                <Border x:Name="HistoryResizeGrip" Width="2" Height="32" CornerRadius="1"
+                        Background="{ThemeResource TextFillColorSecondaryBrush}" Opacity="0.45"
+                        HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </local:ResizeHandle>
 
             <!-- ═══ 右侧栏：重绘模式 ═══ -->
             <Border x:Name="PanelI2ITools" Grid.Column="3" Visibility="Collapsed"
@@ -1888,6 +2022,12 @@
                                     <FontIcon FontFamily="{StaticResource SymbolThemeFontFamily}"
                                               Glyph="&#xE739;" FontSize="18"/>
                                 </ToggleButton>
+                                <ToggleButton x:Name="BtnMoveMask"
+                                              Click="OnToolMoveMask" ToolTipService.ToolTip=""
+                                              Width="40" Height="40" Padding="0">
+                                    <FontIcon FontFamily="{StaticResource SymbolThemeFontFamily}"
+                                              Glyph="&#xE7C2;" FontSize="18"/>
+                                </ToggleButton>
                             </StackPanel>
 
                             <TextBlock x:Name="TxtBrushSizeLabel" Text="" Style="{StaticResource CaptionTextBlockStyle}"
@@ -1907,7 +2047,7 @@
                             </Grid>
                         </StackPanel>
 
-                        <StackPanel x:Name="PanelI2IDenoiseTools" Spacing="12" Visibility="Collapsed">
+                        <StackPanel x:Name="PanelI2IRequestParameters" Spacing="12">
                             <TextBlock x:Name="TxtDenoiseStrengthLabel" Text="" Style="{StaticResource CaptionTextBlockStyle}"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                             <Grid>

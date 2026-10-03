@@ -36,8 +36,6 @@ namespace NAITool;
 
 public sealed partial class MainWindow
 {
-    private const int MaxV5Characters = 22;
-
     private class CharacterEntry
     {
         public double EditorHeight { get; set; }
@@ -62,13 +60,24 @@ public sealed partial class MainWindow
     private List<CharacterEntry> CurrentCharacterEntries =>
         _currentMode == AppMode.I2I ? _i2iCharacters : _genCharacters;
 
-    private int GetMaxCharactersForCurrentModel() =>
-        IsV5ModelKey(GetCurrentModelKey()) ? MaxV5Characters : MaxCharacters;
+    private int GetMaxCharactersForCurrentModel() => CharacterPromptRules.MaxForModel(GetCurrentModelKey());
+
+    private bool TryValidateCharacterCount(out string error)
+    {
+        error = "";
+        int limit = GetMaxCharactersForCurrentModel();
+        if (SupportsCharacterFeature() && CurrentCharacterEntries.Count(x => !x.IsDisabled) > limit)
+        {
+            error = Lf("character.error.too_many_for_model", limit);
+            return false;
+        }
+        return true;
+    }
 
     private void OnAddCharacter(object sender, RoutedEventArgs e)
     {
         var characters = CurrentCharacterEntries;
-        if (characters.Count >= GetMaxCharactersForCurrentModel()) return;
+        if (!SupportsCharacterFeature() || characters.Count >= GetMaxCharactersForCurrentModel()) return;
         characters.Add(new CharacterEntry());
         RefreshCharacterPanel();
     }
@@ -192,18 +201,18 @@ public sealed partial class MainWindow
         headerGrid.Children.Add(delBtn);
 
         double editorHeight = NormalizePromptHeight(entry.EditorHeight);
-        var textGrid = new Grid { MinHeight = 60, MaxHeight = editorHeight > 0 ? double.PositiveInfinity : 120 };
+        var textGrid = new Grid { MinHeight = 50, MaxHeight = editorHeight > 0 ? double.PositiveInfinity : 120 };
         var textBox = new PromptTextBox
         {
             AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
             IsSpellCheckEnabled = false,
             PlaceholderText = entry.IsPositiveTab ? L("character.prompt_positive_placeholder") : L("character.prompt_negative_placeholder"),
             Text = entry.IsPositiveTab ? entry.PositivePrompt : entry.NegativePrompt,
-            MinHeight = 60, MaxHeight = editorHeight > 0 ? double.PositiveInfinity : 120,
+            MinHeight = 50, MaxHeight = editorHeight > 0 ? double.PositiveInfinity : 120,
             Height = editorHeight > 0 ? editorHeight : double.NaN,
             FontSize = 12,
         };
-        textBox.EnableResizing(L("prompt.resize_help"));
+        textBox.EnableResizing(L("prompt.resize_help"), minimumHeight: 50);
         textBox.ResizeHeightRequested += height =>
         {
             entry.EditorHeight = NormalizePromptHeight(height);
@@ -595,54 +604,42 @@ public sealed partial class MainWindow
         return result;
     }
 
-    private void SetGenCharactersFromMetadata(ImageMetadata meta, bool useActualPrompt = false)
+    private void SetGenCharactersFromMetadata(ImageMetadata meta)
     {
-        SetCharactersFromMetadata(_genCharacters, meta, GetMaxCharactersForCurrentModel(), useActualPrompt);
-    }
-
-    private int AppendGenCharactersFromMetadata(ImageMetadata meta, bool useActualPrompt)
-    {
-        int capacity = Math.Max(0, GetMaxCharactersForCurrentModel() - _genCharacters.Count);
-        var imported = BuildCharactersFromMetadata(meta, capacity, useActualPrompt);
-        _genCharacters.AddRange(imported);
-        return imported.Count;
+        SetCharactersFromMetadata(_genCharacters, meta);
     }
 
     private void SetI2ICharactersFromMetadata(ImageMetadata meta)
     {
-        SetCharactersFromMetadata(_i2iCharacters, meta, GetMaxCharactersForCurrentModel());
+        SetCharactersFromMetadata(_i2iCharacters, meta);
     }
 
-    private static void SetCharactersFromMetadata(List<CharacterEntry> target, ImageMetadata meta,
-        int maxCharacters, bool useActualPrompt = false)
+    private static void SetCharactersFromMetadata(List<CharacterEntry> target, ImageMetadata meta)
     {
-        target.Clear();
-        target.AddRange(BuildCharactersFromMetadata(meta, maxCharacters, useActualPrompt));
+        ImportCharactersFromMetadata(target, meta, new MetadataImportSelection());
     }
 
-    private static List<CharacterEntry> BuildCharactersFromMetadata(ImageMetadata meta,
-        int maxCharacters, bool useActualPrompt)
+    private static int ImportCharactersFromMetadata(List<CharacterEntry> target, ImageMetadata meta, MetadataImportSelection selection)
     {
-        var result = new List<CharacterEntry>();
-        var positivePrompts = useActualPrompt &&
-            meta.ActualCharacterPrompts.Count == meta.CharacterPrompts.Count
-            ? meta.ActualCharacterPrompts : meta.CharacterPrompts;
-        var negativePrompts = useActualPrompt &&
-            meta.ActualCharacterNegativePrompts.Count == meta.CharacterNegativePrompts.Count
-            ? meta.ActualCharacterNegativePrompts : meta.CharacterNegativePrompts;
-        int count = Math.Min(positivePrompts.Count, maxCharacters);
+        if (!selection.AppendCharacters) target.Clear();
+        var positivePrompts = selection.CharacterPromptsFrom(meta);
+        var negativePrompts = selection.CharacterPromptsFrom(meta, negative: true);
+        int capacity = Math.Max(0, CharacterPromptRules.MaxRetainedCount - target.Count);
+        int count = Math.Min(positivePrompts.Count, capacity);
         for (int i = 0; i < count; i++)
         {
             var entry = new CharacterEntry
             {
                 PositivePrompt = positivePrompts[i],
                 NegativePrompt = i < negativePrompts.Count ? negativePrompts[i] : "",
-                CenterX = i < meta.CharacterCenters.Count ? meta.CharacterCenters[i].X : 0.5,
-                CenterY = i < meta.CharacterCenters.Count ? meta.CharacterCenters[i].Y : 0.5,
+                CenterX = i < meta.CharacterCenters.Count
+                    ? CharacterPromptRules.NormalizeCoordinate(meta.CharacterCenters[i].X) : 0.5,
+                CenterY = i < meta.CharacterCenters.Count
+                    ? CharacterPromptRules.NormalizeCoordinate(meta.CharacterCenters[i].Y) : 0.5,
                 UseCustomPosition = meta.UseCharacterCoordinates == true,
             };
-            result.Add(entry);
+            target.Add(entry);
         }
-        return result;
+        return count;
     }
 }

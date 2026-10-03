@@ -41,7 +41,7 @@ public sealed partial class MainWindow
         byte[] bytes = await File.ReadAllBytesAsync(file.Path);
         var meta = await Task.Run(() => ImageMetadataService.ReadFromBytes(bytes));
         if (meta != null && (meta.IsNaiParsed || meta.IsSdFormat || meta.IsModelInference))
-            ApplyMetadataToGeneration(meta);
+            await ImportMetadataAsync(meta);
         else
             TxtStatus.Text = Lf("metadata.no_usable_generation_metadata", file.Name);
     }
@@ -51,7 +51,7 @@ public sealed partial class MainWindow
         byte[] bytes = await File.ReadAllBytesAsync(file.Path);
         var meta = await Task.Run(() => ImageMetadataService.ReadFromBytes(bytes));
         if (meta != null && (meta.IsNaiParsed || meta.IsSdFormat))
-            ApplyMetadataToI2I(meta, file.Name);
+            await ImportMetadataAsync(meta, toI2I: true, fileName: file.Name);
         else
             TxtStatus.Text = Lf("metadata.no_usable_generation_metadata", file.Name);
     }
@@ -193,22 +193,24 @@ public sealed partial class MainWindow
         WorkspaceModeUpscaleTitle.Text = L("mode.upscale");
         WorkspaceModeEffectsTitle.Text = L("mode.post");
         WorkspaceModeInspectTitle.Text = L("mode.inspect");
+        WorkspaceModeGalleryTitle.Text = L("mode.gallery");
         WorkspaceModeGenerateDescription.Text = L("workspace.generate.description");
         WorkspaceModeI2IDescription.Text = L("workspace.i2i.description");
         WorkspaceModeUpscaleDescription.Text = L("workspace.upscale.description");
         WorkspaceModeEffectsDescription.Text = L("workspace.effects.description");
         WorkspaceModeInspectDescription.Text = L("workspace.inspect.description");
+        WorkspaceModeGalleryDescription.Text = L("workspace.gallery.description");
         UpdateWorkspaceModeButton();
         UpdatePromptTabText();
 
         ToolTipService.SetToolTip(BtnSplitPrompt, L("tooltip.split_prompt"));
         TxtStylePrompt.PlaceholderText = L("prompt.style_placeholder");
         TxtPrompt.PlaceholderText = L("prompt.placeholder");
+        TxtPrompt.EnableResizing(L("prompt.resize_help"), minimumHeight: 80);
+        TxtStylePrompt.EnableResizing(L("prompt.resize_help"), minimumHeight: 34);
 
         TxtModelLabel.Text = L("panel.model");
         TxtSizeLabel.Text = L("panel.size");
-        TxtPrompt.EnableResizing(L("prompt.resize_help"));
-        TxtStylePrompt.EnableResizing(L("prompt.resize_help"));
         BtnSizePresets.Content = L("size.presets.open");
         TxtSeedLabel.Text = L("panel.seed");
         ToolTipService.SetToolTip(BtnSwapSizeDimensions, L("tooltip.swap_dimensions"));
@@ -217,11 +219,14 @@ public sealed partial class MainWindow
         ToolTipService.SetToolTip(BtnBrush, L("tooltip.brush"));
         ToolTipService.SetToolTip(BtnEraser, L("tooltip.eraser"));
         ToolTipService.SetToolTip(BtnRect, L("tooltip.rectangle"));
+        ToolTipService.SetToolTip(BtnMoveMask, L("tooltip.move_mask"));
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(BtnMoveMask, L("tooltip.move_mask"));
         ChkVariety.Content = L("panel.variety");
         TxtAdvancedParamsButton.Text = L("button.advanced_parameters");
         TxtGenerateButton.Text = L("button.generate");
 
         InspectPlaceholder.Text = L("inspect.placeholder.drop_or_open");
+        TxtInspectModelLabel.Text = L("panel.model");
         TxtInspectPositiveLabel.Text = L("inspect.positive_prompt");
         TxtInspectNegativeLabel.Text = L("inspect.negative_prompt");
         TxtInspectParametersLabel.Text = L("inspect.parameters");
@@ -230,9 +235,12 @@ public sealed partial class MainWindow
         TxtInspectSamplerLabel.Text = L("panel.sampler");
         TxtInspectScheduleLabel.Text = L("panel.scheduler");
         TxtInspectSeedLabel.Text = L("panel.seed_short");
-        SetInspectPrimaryAction(_inspectPrimaryAction, BtnSendToGen.IsEnabled);
-        TxtSendInspectToI2I.Text = L("button.send_whole_to_i2i");
+        UpdateInspectActions();
 
+        TxtUpscaleProviderLabel.Text = L("upscale.provider");
+        UpscaleProviderLocalItem.Content = L("upscale.provider.local");
+        UpscaleProviderOfficialItem.Content = L("upscale.official.name");
+        TxtOfficialUpscaleScale.Text = L("upscale.official.scale");
         TxtUpscaleModelLabel.Text = L("upscale.model");
         TxtUpscaleScaleLabel.Text = L("upscale.scale");
         TxtUpscaleBeforeLabel.Text = L("upscale.before");
@@ -265,7 +273,12 @@ public sealed partial class MainWindow
         TxtSuperDropEffects.Text = L("superdrop.effects");
         TxtSuperDropInspect.Text = L("superdrop.inspect");
         TxtHistoryTitle.Text = L("history.title");
+        ToolTipService.SetToolTip(HistoryResizeHandle, L("history.resize_sidebar"));
         HistoryDatePicker.PlaceholderText = L("history.select_date");
+        ToolTipService.SetToolTip(GalleryImageSizeControl, L("gallery.image_size"));
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(GalleryImageSizeSlider, L("gallery.image_size"));
+        ChkGalleryFavoritesOnly.Content = L("gallery.favorites_only");
+        RefreshHistoryFavoriteButtons();
 
         TxtI2IPreviewLabel.Text = L("inpaint.preview");
         TxtZoomInfo.Text = Lf("status.zoom", 100d);
@@ -365,8 +378,8 @@ public sealed partial class MainWindow
         }
 
         RefreshCharacterPanel();
-        SetInspectPrimaryAction(_inspectPrimaryAction, BtnSendToGen.IsEnabled);
-        SetUpscaleButtonText(_upscaleRunning ? L("button.upscaling") : L("button.start_upscale"));
+        UpdateInspectActions();
+        RefreshUpscaleProviderControls();
         UpdatePromptTabText();
         UpdateWorkspaceModeButton();
         UpdateAutoGenUI();

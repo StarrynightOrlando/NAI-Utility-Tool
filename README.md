@@ -6,7 +6,7 @@ Language: English | [简体中文](README-CN.md)
 
 NAI Utility Tool is a Windows desktop client for NovelAI image workflows. It is built with .NET 9, WinUI 3, Windows App SDK, Win2D, SkiaSharp, and ONNX Runtime. It is not intended to replace the official NovelAI website; instead, it brings day-to-day local workflows into one tool: generation, image-to-image editing, mask editing, prompt management, reference-image workflows, batch automation, post-processing, upscaling, metadata inspection, and local reverse tagging.
 
-The current project version is `1.2.0`. The project is still evolving quickly, and this document follows the current `main` branch source layout.
+The current project version is `1.3.0`. The project is still evolving quickly, and this document follows the current `main` branch source layout.
 
 <img width="1455" height="940" alt="Preview" src="https://github.com/user-attachments/assets/88c9a0d3-5fcb-464f-80bf-98075fc9f3f6" />
 
@@ -17,9 +17,13 @@ The current project version is `1.2.0`. The project is still evolving quickly, a
 - Supports NovelAI Diffusion 4.5, 4, and 3 model families.
 - Supports common samplers and schedulers, with incompatible options filtered according to the selected model.
 - Supports separate positive, negative, and style prompt inputs.
-- Supports NAI v4+ character prompts, character negative prompts, and character positions.
+- Supports NAI v4+ character prompts, character negative prompts, and character positions: up to 22 characters for V5 and 6 for V4/V4.5.
+- Main, style, and character prompt boxes support custom heights through a bottom-right corner shown on hover. Drag to resize or double-click to restore automatic height. Main and style heights are saved automatically; character heights follow the remembered-character setting. Restore all default prompt heights with one click under Settings > Usage.
 - Supports seed management, Variety+, quality tags, UC presets, CFG Scale, CFG Rescale, steps, and other advanced parameters.
 - Supports post-generation preview, save, copy, delete, routing to other workspaces, and generation history management.
+- Favorite saved output images using the star in gallery/history thumbnails or the history/preview context menu. Stars follow the system accent color; favorites are retained across restarts.
+- The gallery provides a date picker, image-size slider, and Favorites only filter. Unfavoriting an image keeps it in the current filtered view until you reload favorites by toggling the filter, changing the date, or returning to the gallery.
+- Enhance supports upscale amounts, five magnitude levels, individual strength/noise settings, and V5 Max; its confirmation button shows the Anlas cost for the current settings.
 - Includes continuous generation and duplicate-request protection.
 
 ### Image-to-Image and Mask Editing
@@ -70,7 +74,9 @@ The current project version is `1.2.0`. The project is still evolving quickly, a
 ### Inspection, Metadata, and Reverse Tagging
 
 - Supports dragging in or opening images to inspect NovelAI metadata.
-- Can restore prompts, character prompts, parameters, and reference-image information back into generation or image-to-image workspaces.
+- Can restore prompts, character prompts, character coordinates and custom-position settings, parameters, and reference-image information back into generation or image-to-image workspaces.
+- Image parameter imports let you select prompts, characters, model, generation settings, size, seed, and references independently. Seeds are unchecked by default. Characters can be replaced or appended, and recorded actual prompts can be imported.
+- The inspect page has separate Tagger and Import actions. The import dialog ends with Send to generation, Send to image-to-image, and Cancel buttons. The image import checkbox stays visible and only applies when sending to image-to-image. Leaving it unchecked preserves the canvas and imports only the selected parameters.
 - Supports removing metadata on save and global metadata stripping.
 - Supports image obfuscation and de-obfuscation.
 - Can optionally configure a local ONNX reverse tagger model for image tag inference.
