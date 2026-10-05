@@ -65,6 +65,7 @@ public sealed partial class MainWindow
 
     private void SwitchMode(AppMode mode)
     {
+        CloseAdvancedParamsWindow(); // Save the current workspace before changing the parameter owner.
         bool wasGallery = _currentMode == AppMode.Gallery;
         StopPreviewDrag();
         MaskCanvas.CancelMaskMove();

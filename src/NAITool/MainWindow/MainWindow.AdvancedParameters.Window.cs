@@ -38,6 +38,8 @@ public sealed partial class MainWindow
 {
     private bool IsAdvancedWindowOpen => _advParamsFlyout != null;
     private bool _isSyncingSidebarAdv;
+    private DispatcherTimer? _advancedSaveTimer;
+    private NAIParameters? _advancedEditingParameters;
 
     private void SetupSidebarAdvancedSync()
     {
@@ -355,15 +357,19 @@ public sealed partial class MainWindow
 
         _advParamsFlyout = flyout;
         _advRootPanel = rootPanel;
+        _advancedEditingParameters = p;
+        SetupAdvancedParameterAutoSave();
 
         UpdateAdvSizeWarningVisuals();
         UpdateAdvStepsWarning();
 
         flyout.Closed += (_, _) =>
         {
+            if (!ReferenceEquals(_advParamsFlyout, flyout)) return;
             SaveAdvancedPanelToSettings();
             _advParamsFlyout = null;
             _advRootPanel = null;
+            _advancedEditingParameters = null;
         };
 
         flyout.ShowAt(BtnAdvancedParams);
@@ -393,16 +399,20 @@ public sealed partial class MainWindow
     {
         if (_advParamsFlyout != null)
         {
+            SaveAdvancedPanelToSettings();
             _advParamsFlyout.Hide();
             _advParamsFlyout = null;
             _advRootPanel = null;
+            _advancedEditingParameters = null;
         }
     }
 
     private void SaveAdvancedPanelToSettings()
     {
+        _advancedSaveTimer?.Stop();
         if (_advCboSampler == null) return;
-        var p = CurrentParams;
+        if (!double.IsFinite(_advNbSteps.Value) || !double.IsFinite(_advNbScale.Value)) return;
+        var p = _advancedEditingParameters ?? CurrentParams;
         p.Sampler = GetSelectedComboText(_advCboSampler) ?? p.Sampler;
         p.Schedule = GetSelectedComboText(_advCboSchedule) ?? p.Schedule;
         p.Steps = (int)_advNbSteps.Value;
@@ -421,6 +431,32 @@ public sealed partial class MainWindow
 
         UpdateSizeWarningVisuals();
         _settings.Save();
+    }
+
+    private void SetupAdvancedParameterAutoSave()
+    {
+        if (_advancedSaveTimer == null)
+        {
+            _advancedSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
+            _advancedSaveTimer.Tick += (_, _) => SaveAdvancedPanelToSettings();
+        }
+        void ScheduleSave()
+        {
+            if (_isSyncingSidebarAdv || !IsAdvancedWindowOpen) return;
+            _advancedSaveTimer.Stop();
+            _advancedSaveTimer.Start();
+        }
+        foreach (var combo in new[] { _advCboSampler, _advCboSchedule, _advCboQuality, _advCboUcPreset })
+            combo.SelectionChanged += (_, _) => ScheduleSave();
+        foreach (var number in new[] { _advNbSteps, _advNbScale })
+            number.ValueChanged += (_, _) => ScheduleSave();
+        _advNbSeed.ValueChanged += (_, _) => ScheduleSave();
+        _advSliderCfgRescale.ValueChanged += (_, _) => ScheduleSave();
+        foreach (var check in new[] { _advChkVariety, _advChkSmea, _advChkTransparentBackground, _advChkStraightAlpha })
+        {
+            check.Checked += (_, _) => ScheduleSave();
+            check.Unchecked += (_, _) => ScheduleSave();
+        }
     }
 
     private void OnAdvScaleValueChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)

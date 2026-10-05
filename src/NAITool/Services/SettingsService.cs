@@ -255,6 +255,7 @@ public class AppSettings
     public bool WeightHighlight { get; set; } = true;
     public bool AutoComplete { get; set; } = true;
     public bool RememberPromptAndParameters { get; set; } = true;
+    public MetadataImportPreferences MetadataImportDefaults { get; set; } = new();
     public double PromptEditorHeight { get; set; }
     public double StylePromptEditorHeight { get; set; }
     public bool SuperDropEnabled { get; set; } = true;
@@ -306,6 +307,7 @@ public class AppSettings
 
     public void Normalize()
     {
+        MetadataImportDefaults ??= new();
         HistorySidebarWidth = double.IsFinite(HistorySidebarWidth)
             ? Math.Clamp(HistorySidebarWidth, MinHistorySidebarWidth, MaxHistorySidebarWidth)
             : DefaultHistorySidebarWidth;

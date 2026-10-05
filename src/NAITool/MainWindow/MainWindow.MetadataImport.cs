@@ -40,6 +40,7 @@ public sealed partial class MainWindow
 
     private async Task<MetadataImportSelection?> ShowMetadataImportDialogAsync(ImageMetadata meta, bool toI2I, bool chooseTarget, bool hasImage)
     {
+        var defaults = _settings.Settings.MetadataImportDefaults;
         bool hasCharacters = meta.CharacterPrompts.Count > 0;
         bool hasReferences = meta.VibeTransfers.Count > 0 || meta.PreciseReferences.Count > 0;
         bool hasActualPrompt = meta.ActualPositivePrompt != null || meta.ActualNegativePrompt != null ||
@@ -57,19 +58,19 @@ public sealed partial class MainWindow
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
         };
 
-        var prompt = Option("metadata.import.prompt", !string.IsNullOrWhiteSpace(meta.PositivePrompt) || meta.ActualPositivePrompt != null);
-        var image = Option("metadata.import.image_for_i2i", hasImage);
-        var negative = Option("metadata.import.negative", !string.IsNullOrWhiteSpace(meta.NegativePrompt) || meta.ActualNegativePrompt != null);
-        var characters = Option("metadata.import.characters", hasCharacters);
+        var prompt = Option("metadata.import.prompt", !string.IsNullOrWhiteSpace(meta.PositivePrompt) || meta.ActualPositivePrompt != null, defaults.Prompt);
+        var image = Option("metadata.import.image_for_i2i", hasImage, defaults.Image);
+        var negative = Option("metadata.import.negative", !string.IsNullOrWhiteSpace(meta.NegativePrompt) || meta.ActualNegativePrompt != null, defaults.NegativePrompt);
+        var characters = Option("metadata.import.characters", hasCharacters, defaults.Characters);
         ((TextBlock)characters.Content).Text = Lf("metadata.import.characters", meta.CharacterPrompts.Count);
-        var append = Option("metadata.import.append_characters", hasCharacters, false);
+        var append = Option("metadata.import.append_characters", hasCharacters, defaults.AppendCharacters);
         append.Margin = new Thickness(24, 0, 0, 0);
-        var model = Option("panel.model", chooseTarget ? CanImportModel(false) || CanImportModel(true) : CanImportModel(toI2I));
-        var settings = Option("metadata.import.settings", !meta.IsModelInference && (meta.IsNaiParsed || meta.IsSdFormat));
-        var size = Option("metadata.import.size", (chooseTarget || !toI2I) && meta.Width > 0 && meta.Height > 0);
-        var seed = Option("metadata.import.seed", !SeedValue.IsRandom(meta.Seed), false);
-        var references = Option("metadata.import.references", hasReferences);
-        var actual = Option("metadata.import.actual_prompt", hasActualPrompt, false);
+        var model = Option("panel.model", chooseTarget ? CanImportModel(false) || CanImportModel(true) : CanImportModel(toI2I), defaults.Model);
+        var settings = Option("metadata.import.settings", !meta.IsModelInference && (meta.IsNaiParsed || meta.IsSdFormat), defaults.Settings);
+        var size = Option("metadata.import.size", (chooseTarget || !toI2I) && meta.Width > 0 && meta.Height > 0, defaults.Size);
+        var seed = Option("metadata.import.seed", !SeedValue.IsRandom(meta.Seed), defaults.Seed);
+        var references = Option("metadata.import.references", hasReferences, defaults.References);
+        var actual = Option("metadata.import.actual_prompt", hasActualPrompt, defaults.ActualPrompt);
 
         var stack = new StackPanel { Spacing = 2, MaxWidth = 420 };
         stack.Children.Add(new TextBlock
@@ -127,10 +128,34 @@ public sealed partial class MainWindow
             dialog.IsPrimaryButtonEnabled = ReadSelection(!chooseTarget && toI2I).HasSelection;
             dialog.IsSecondaryButtonEnabled = chooseTarget && ReadSelection(true).HasSelection;
         }
-        foreach (var item in new[] { image, prompt, negative, characters, model, settings, size, seed, references })
+        var rememberedOptions = new Dictionary<CheckBox, Action<bool>>
         {
-            item.Checked += (_, _) => UpdateSelectionState();
-            item.Unchecked += (_, _) => UpdateSelectionState();
+            [image] = value => defaults.Image = value,
+            [prompt] = value => defaults.Prompt = value,
+            [negative] = value => defaults.NegativePrompt = value,
+            [characters] = value => defaults.Characters = value,
+            [append] = value => defaults.AppendCharacters = value,
+            [model] = value => defaults.Model = value,
+            [settings] = value => defaults.Settings = value,
+            [size] = value => defaults.Size = value,
+            [seed] = value => defaults.Seed = value,
+            [references] = value => defaults.References = value,
+            [actual] = value => defaults.ActualPrompt = value,
+        };
+        foreach (var pair in rememberedOptions)
+        {
+            void Changed(object sender, RoutedEventArgs e)
+            {
+                // Unavailable fields must not reset remembered choices.
+                if (pair.Key.IsEnabled)
+                {
+                    pair.Value(pair.Key.IsChecked == true);
+                    _settings.Save();
+                }
+                UpdateSelectionState();
+            }
+            pair.Key.Checked += Changed;
+            pair.Key.Unchecked += Changed;
         }
         UpdateSelectionState();
         var result = await dialog.ShowAsync();

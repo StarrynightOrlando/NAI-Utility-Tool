@@ -380,6 +380,7 @@ public sealed partial class MainWindow
 
     private void OnHistoryItemClick(object sender, PointerRoutedEventArgs e)
     {
+        if (_historyImageDragActive || DateTimeOffset.UtcNow < _historyDragSuppressClickUntil) return;
         // The overlay star is its own action, including Ctrl-click and touch input.
         for (var source = e.OriginalSource as DependencyObject; source != null && !ReferenceEquals(source, sender);
              source = VisualTreeHelper.GetParent(source))
@@ -387,7 +388,7 @@ public sealed partial class MainWindow
         if (sender is Border border && border.Tag is string filePath)
         {
             var pt = e.GetCurrentPoint(border);
-            if (pt.Properties.IsLeftButtonPressed)
+            if (pt.Properties.PointerUpdateKind == Microsoft.UI.Input.PointerUpdateKind.LeftButtonReleased)
             {
                 var ctrl = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(
                     Windows.System.VirtualKey.Control);

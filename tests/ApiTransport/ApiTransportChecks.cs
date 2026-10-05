@@ -149,6 +149,7 @@ internal static class ApiTransportChecks
         await CheckQuotaRoutingAsync(settings, service, handler);
         await CheckLocalConcurrencyAsync();
         await CheckCuratedInpaintCompatibilityAsync();
+        CheckImportDefaultsAndAdvancedPersistence();
         Console.WriteLine($"Passed {_checks} API transport and persistence checks (in-memory HTTP; synthetic tokens only).");
     }
 
@@ -283,6 +284,39 @@ internal static class ApiTransportChecks
         await service.ImageToImageAsync("AA==", 64, 64, "test", "", parametersOverride: parameters, isEnhance: true);
         Check(handler.LastPostPayload!.Value.GetProperty("model").GetString() == "nai-diffusion-5-curated",
             "Enhance remains on real V5 Curated.");
+    }
+
+    private static void CheckImportDefaultsAndAdvancedPersistence()
+    {
+        var settings = new SettingsService();
+        settings.SetApiTokens(["local-persistence-test"]);
+        var choices = settings.Settings.MetadataImportDefaults;
+        Check(!choices.Seed && !choices.AppendCharacters && choices.Prompt && choices.Settings,
+            "Fresh import choices retain the original safe defaults.");
+        choices.Seed = true;
+        choices.Settings = false;
+        choices.Size = false;
+        choices.AppendCharacters = true;
+        choices.ActualPrompt = true;
+        settings.Settings.GenParameters.Steps = 23;
+        settings.Settings.GenParameters.Scale = 5.7;
+        settings.Settings.GenParameters.CfgRescale = 0.18;
+        settings.Settings.InpaintParameters.Steps = 17;
+        settings.Settings.I2IDenoiseParameters.Steps = 19;
+        Check(settings.Save(), "Import defaults and per-workspace advanced settings save.");
+        var reloaded = new SettingsService();
+        reloaded.Load();
+        var remembered = reloaded.Settings.MetadataImportDefaults;
+        Check(remembered.Seed && !remembered.Settings && !remembered.Size && remembered.AppendCharacters && remembered.ActualPrompt,
+            "Import checkbox choices survive a real settings-file reload.");
+        Check(reloaded.Settings.GenParameters.Steps == 23 && reloaded.Settings.GenParameters.Scale == 5.7 &&
+            reloaded.Settings.GenParameters.CfgRescale == 0.18 && reloaded.Settings.InpaintParameters.Steps == 17 &&
+            reloaded.Settings.I2IDenoiseParameters.Steps == 19,
+            "Advanced values remain independent across generation, inpaint and denoise after reload.");
+        reloaded.Settings.MetadataImportDefaults = null!;
+        reloaded.Settings.Normalize();
+        Check(reloaded.Settings.MetadataImportDefaults != null && !reloaded.Settings.MetadataImportDefaults.Seed,
+            "Missing/null preferences from older configurations recover their defaults.");
     }
 
     private sealed class AccountHandler : HttpMessageHandler

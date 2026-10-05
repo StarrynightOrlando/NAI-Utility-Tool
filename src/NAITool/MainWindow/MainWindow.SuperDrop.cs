@@ -44,7 +44,7 @@ public sealed partial class MainWindow
     {
         bool useLegacyDrop = !IsSuperDropEnabled;
 
-        RootGrid.AllowDrop = IsSuperDropEnabled;
+        RootGrid.AllowDrop = true; // History-to-tags drops work independently of SuperDrop.
         GenPreviewArea.AllowDrop = useLegacyDrop;
         InspectPreviewArea.AllowDrop = useLegacyDrop;
         EffectsPreviewArea.AllowDrop = useLegacyDrop;
@@ -398,6 +398,7 @@ public sealed partial class MainWindow
 
     private bool TryAcceptSuperDropDrag(DragEventArgs e)
     {
+        if (TryAcceptHistoryTagDrag(e)) return true;
         if (!IsSuperDropEnabled || !e.DataView.Contains(StandardDataFormats.StorageItems))
             return false;
 
@@ -445,8 +446,15 @@ public sealed partial class MainWindow
         }
     }
 
-    private void OnSuperDropRootDrop(object sender, DragEventArgs e)
+    private async void OnSuperDropRootDrop(object sender, DragEventArgs e)
     {
+        if (e.DataView.Contains(HistoryImageDragFormat))
+        {
+            HideSuperDropOverlay();
+            e.Handled = true;
+            await ImportHistoryDragAsync(e);
+            return;
+        }
         if (!IsSuperDropEnabled)
             return;
 
