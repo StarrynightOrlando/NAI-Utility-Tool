@@ -749,48 +749,6 @@ public partial class NovelAIService : IDisposable
         }
     }
 
-    private async Task<byte[]?> ReadGeneratedImageStreamAsync(
-        HttpContent content,
-        IProgress<byte[]>? progress,
-        CancellationToken ct)
-    {
-        byte[]? latestImageBytes = null;
-        using var stream = await content.ReadAsStreamAsync(ct);
-        using var reader = new StreamReader(stream, Encoding.UTF8);
-
-        string? line;
-        while ((line = await reader.ReadLineAsync(ct)) != null)
-        {
-            if (!line.StartsWith("data:", StringComparison.Ordinal))
-                continue;
-
-            var data = line.AsSpan(5).Trim().ToString();
-            if (data.Length == 0 || data == "[DONE]")
-                continue;
-
-            try
-            {
-                using var doc = JsonDocument.Parse(data);
-                var root = doc.RootElement;
-                if (!TryGetPropertyIgnoreCase(root, "image", out var imageEl) ||
-                    imageEl.ValueKind != JsonValueKind.String)
-                    continue;
-
-                var imageBase64 = imageEl.GetString();
-                if (string.IsNullOrWhiteSpace(imageBase64))
-                    continue;
-
-                latestImageBytes = Convert.FromBase64String(imageBase64);
-                progress?.Report(latestImageBytes);
-            }
-            catch
-            {
-            }
-        }
-
-        return latestImageBytes;
-    }
-
     public async Task<(byte[]? ImageBytes, string? Error)> InpaintAsync(
         string imageBase64, string maskBase64,
         int width, int height,
@@ -969,8 +927,7 @@ public partial class NovelAIService : IDisposable
             if (imageBytes == null)
             {
                 stopwatch.Stop();
-                WriteRequestLog("Inpaint generation", payload, stopwatch.ElapsedMilliseconds, response);
-                return (null, L("api.error.empty_zip"));
+                throw ImageResponseFailure("api.error.empty_zip", response.Content, "empty-archive");
             }
 
             progress?.Report(imageBytes);
@@ -989,10 +946,7 @@ public partial class NovelAIService : IDisposable
         {
             stopwatch.Stop();
             WriteRequestLog("Inpaint generation", payload, stopwatch.ElapsedMilliseconds, exception: ex);
-            var msg = Lf("api.error.network_failed", ex.Message);
-            if (ex.Message.Contains("proxy", StringComparison.OrdinalIgnoreCase))
-                msg += L("api.error.proxy_hint");
-            return (null, msg);
+            return (null, NetworkFailureMessage(ex));
         }
         catch (Exception ex)
         {
@@ -1233,8 +1187,7 @@ public partial class NovelAIService : IDisposable
             if (imageBytes == null)
             {
                 stopwatch.Stop();
-                WriteRequestLog("Image-to-image generation", payload, stopwatch.ElapsedMilliseconds, response);
-                return (null, L("api.error.empty_zip"));
+                throw ImageResponseFailure("api.error.empty_zip", response.Content, "empty-archive");
             }
 
             progress?.Report(imageBytes);
@@ -1253,9 +1206,7 @@ public partial class NovelAIService : IDisposable
         {
             stopwatch.Stop();
             WriteRequestLog("Image-to-image generation", payload, stopwatch.ElapsedMilliseconds, exception: ex);
-            var msg = Lf("api.error.network_failed", ex.Message);
-            if (ex.InnerException != null) msg += "\n" + Lf("api.error.inner", ex.InnerException.Message);
-            return (null, msg);
+            return (null, NetworkFailureMessage(ex));
         }
         catch (Exception ex)
         {
@@ -1440,8 +1391,7 @@ public partial class NovelAIService : IDisposable
             if (imageBytes == null)
             {
                 stopwatch.Stop();
-                WriteRequestLog("Image generation", payload, stopwatch.ElapsedMilliseconds, response);
-                return (null, L("api.error.empty_zip"));
+                throw ImageResponseFailure("api.error.empty_zip", response.Content, "empty-archive");
             }
 
             progress?.Report(imageBytes);
@@ -1460,10 +1410,7 @@ public partial class NovelAIService : IDisposable
         {
             stopwatch.Stop();
             WriteRequestLog("Image generation", payload, stopwatch.ElapsedMilliseconds, exception: ex);
-            var msg = Lf("api.error.network_failed", ex.Message);
-            if (ex.Message.Contains("proxy", StringComparison.OrdinalIgnoreCase))
-                msg += L("api.error.proxy_hint");
-            return (null, msg);
+            return (null, NetworkFailureMessage(ex));
         }
         catch (Exception ex)
         {
@@ -1571,10 +1518,7 @@ public partial class NovelAIService : IDisposable
         {
             stopwatch.Stop();
             WriteRequestLog("Vibe encoding", payload, stopwatch.ElapsedMilliseconds, exception: ex);
-            var msg = Lf("api.error.network_failed", ex.Message);
-            if (ex.Message.Contains("proxy", StringComparison.OrdinalIgnoreCase))
-                msg += L("api.error.proxy_hint");
-            return (null, msg);
+            return (null, NetworkFailureMessage(ex));
         }
         catch (Exception ex)
         {
@@ -1730,10 +1674,7 @@ public partial class NovelAIService : IDisposable
         {
             stopwatch.Stop();
             WriteRequestLog("Prompt text generation", payload, stopwatch.ElapsedMilliseconds, exception: ex);
-            var msg = Lf("api.error.network_failed", ex.Message);
-            if (ex.Message.Contains("proxy", StringComparison.OrdinalIgnoreCase))
-                msg += L("api.error.proxy_hint");
-            return (null, msg);
+            return (null, NetworkFailureMessage(ex));
         }
         catch (Exception ex)
         {

@@ -1178,5 +1178,8 @@
   "i2i.applied_sent_to_generation": "Redraw applied and sent to Generation, ready for Enhance. The redraw canvas is preserved.",
   "model.v5_curated_inpaint_compat": "V5 Curated (V4.5 Curated inpaint compatibility)",
   "model.v5_curated_inpaint_hint": "Matches NovelAI's compatibility route: masking uses V4.5 Curated; generation, img2img and Enhance still use V5 Curated.",
-  "history.drag_import_tags": "Read image tags and parameters (confirm to import)"
+  "history.drag_import_tags": "Read image tags and parameters (confirm to import)",
+  "api.error.stream_no_image": "The stream ended without returning a usable image.",
+  "api.error.stream_error": "The server reported an error during streaming generation; no valid result was received.",
+  "api.error.stream_invalid_image": "The image data in the stream is invalid or incomplete."
 }
