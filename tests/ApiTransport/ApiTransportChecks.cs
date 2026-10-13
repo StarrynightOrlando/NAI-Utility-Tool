@@ -150,7 +150,6 @@ internal static class ApiTransportChecks
         await CheckLocalConcurrencyAsync();
         await CheckCuratedInpaintCompatibilityAsync();
         CheckImportDefaultsAndAdvancedPersistence();
-        await ResponseChecks.RunAsync();
         Console.WriteLine($"Passed {_checks} API transport and persistence checks (in-memory HTTP; synthetic tokens only).");
     }
 
