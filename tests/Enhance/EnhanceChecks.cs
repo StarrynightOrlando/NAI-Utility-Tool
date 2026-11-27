@@ -254,6 +254,48 @@ internal static class EnhanceChecks
             parametersOverride: parameters, isEnhance: true, upscaledEnhance: true);
         Check(handler.Count == count && blocked.Error != null, "Unsupported Max model rejected before HTTP.");
         await CheckInpaintRequestsAsync(settings, service, handler);
+        await CheckPreciseReferenceRequestsAsync(settings, service, handler);
+    }
+
+    private static async Task CheckPreciseReferenceRequestsAsync(SettingsService settings, NovelAIService service, CaptureHandler handler)
+    {
+        using var bitmap = new SKBitmap(64, 64);
+        bitmap.Erase(SKColors.Blue);
+        string image = EncodeForRequest(bitmap, false);
+        var references = new List<PreciseReferenceInfo>
+        {
+            new() { ImageBase64 = image, ReferenceType = PreciseReferenceType.Character, PreferSameOutfit = true, Strength = 1.5 },
+            new() { ImageBase64 = image, ReferenceType = PreciseReferenceType.Style, Strength = 4.25 },
+            new() { ImageBase64 = image, ReferenceType = PreciseReferenceType.Outfit, Strength = 5 },
+            new() { ImageBase64 = image, ReferenceType = PreciseReferenceType.CharacterAndStyle, PreferSameOutfit = false, Strength = 2 },
+        };
+        foreach (var model in new[] { "nai-diffusion-5-curated", "nai-diffusion-5-full", "nai-diffusion-4-5-full" })
+        foreach (bool stream in new[] { false, true })
+        {
+            settings.Settings.StreamGeneration = stream;
+            var parameters = new NAIParameters { Model = model, Steps = 10 };
+            int previous = handler.Count;
+            await service.GenerateAsync(512, 512, "test", "", preciseReferences: references, parametersOverride: parameters);
+            Check(handler.Count == previous + 1 && handler.Payload.GetProperty("model").GetString() == model, "Selected model reaches transport.");
+            var sent = handler.Payload.GetProperty("parameters");
+            bool legacy = model == "nai-diffusion-4-5-full";
+            string[] captions = legacy ? ["character", "style", "character&style"] : ["character_mainoutfit", "style", "costume", "character&style_anyoutfit"];
+            Check(sent.GetProperty("director_reference_descriptions").EnumerateArray()
+                .Select(x => x.GetProperty("caption").GetProperty("base_caption").GetString()).SequenceEqual(captions), "Reference types and outfit preference.");
+            double[] strengths = legacy ? [1, 1, 1] : [1.5, 4.25, 5, 2];
+            Check(sent.GetProperty("director_reference_strength_values").EnumerateArray().Select(x => x.GetDouble()).SequenceEqual(strengths), "Model-specific strengths.");
+            Check(sent.GetProperty("director_reference_secondary_strength_values").EnumerateArray().All(x => x.GetDouble() == (legacy ? 1 : 0)), "Fidelity is V4.5 only.");
+            Check(sent.GetProperty("director_reference_images").GetArrayLength() == captions.Length, "Aligned reference images.");
+        }
+        foreach (var model in new[] { "nai-diffusion-5-full-inpainting", "nai-diffusion-5-curated", "nai-diffusion-4-5-full-inpainting" })
+        {
+            settings.Settings.InpaintParameters.Model = model;
+            int previous = handler.Count;
+            await service.InpaintAsync(image, EncodeForRequest(bitmap, true), 512, 512, "test", "", preciseReferences: references);
+            Check(handler.Count == previous + 1, "Inpainting request reached transport.");
+            bool hasReferences = handler.Payload.GetProperty("parameters").TryGetProperty("director_reference_images", out _);
+            Check(hasReferences == (model == "nai-diffusion-4-5-full-inpainting"), "V5 inpaint exclusions survive the local Curated fallback.");
+        }
     }
 
     private static async Task CheckInpaintRequestsAsync(SettingsService settings, NovelAIService service, CaptureHandler handler)

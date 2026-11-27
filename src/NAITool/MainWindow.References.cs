@@ -20,7 +20,7 @@ namespace NAITool;
 public sealed partial class MainWindow
 {
     private const int MaxVibeTransfers = 16;
-    private const int MaxPreciseReferences = 16;
+    private int MaxPreciseReferences => IsV5ModelKey(GetSelectedReferenceModel()) ? int.MaxValue : 16;
 
     private readonly List<VibeTransferEntry> _genVibeTransfers = new();
     private readonly List<PreciseReferenceEntry> _genPreciseReferences = new();
@@ -55,7 +55,20 @@ public sealed partial class MainWindow
         public string ImageBase64 { get; set; } = "";
         public PreciseReferenceType ReferenceType { get; set; } = PreciseReferenceType.CharacterAndStyle;
         public double Strength { get; set; } = 1.0;
+        public double V5Strength { get; set; } = 1.0;
         public double Fidelity { get; set; }
+        public bool? PreferSameOutfit { get; set; }
+
+        public double GetStrength(bool isV5) => isV5 ? V5Strength : Strength;
+
+        public void SetStrength(bool isV5, double value)
+        {
+            if (isV5)
+                V5Strength = value;
+            else
+                Strength = value;
+        }
+
         public bool IsCollapsed { get; set; }
         public bool IsDisabled { get; set; }
     }
@@ -64,11 +77,22 @@ public sealed partial class MainWindow
         _genVibeTransfers.Count(x => !x.IsDisabled);
 
     private int ActivePreciseReferenceCount() =>
-        _genPreciseReferences.Count(x => !x.IsDisabled);
+        IsPromptMode(_currentMode) ? ActivePreciseReferenceCount(GetCurrentModelKey(), IsInpaintingReferenceMode()) : 0;
+
+    private int ActivePreciseReferenceCount(string model, bool inpainting) =>
+        SupportsPreciseReferenceFeature(model, inpainting)
+            ? GetActivePreciseReferences(model).Count()
+            : 0;
+
+    private IEnumerable<PreciseReferenceEntry> GetActivePreciseReferences(string model) =>
+        _genPreciseReferences.Where(x => !x.IsDisabled && !string.IsNullOrWhiteSpace(x.ImageBase64) &&
+            PreciseReferenceRules.SupportsType(model, x.ReferenceType));
+
+    private string GetSelectedReferenceModel() => GetSelectedComboText(CboModel) ?? CurrentParams.Model;
 
     private string GetCurrentModelKey()
     {
-        string selected = GetSelectedComboText(CboModel) ?? CurrentParams.Model;
+        string selected = GetSelectedReferenceModel();
         return _currentMode == AppMode.I2I && _i2iEditMode == I2IEditMode.Inpaint
             ? InpaintModelRouting.Resolve(selected) : selected;
     }
@@ -84,9 +108,6 @@ public sealed partial class MainWindow
     private static bool IsV4PlusModelKey(string model) =>
         model.Contains("-4", StringComparison.Ordinal) ||
         model.Contains("-5", StringComparison.Ordinal);
-
-    private static bool IsV45ModelKey(string model) =>
-        model.Contains("4-5", StringComparison.Ordinal);
 
     private static bool IsV5ModelKey(string model) => NovelAiAnlasCalculator.IsV5Model(model);
 
@@ -118,20 +139,23 @@ public sealed partial class MainWindow
     private bool RequiresEncodedVibeFileOnly() =>
         IsV4PlusModelKey(GetCurrentModelKey()) && IsAssetProtectionPaidFeatureLimitEnabled();
 
+    private bool IsInpaintingReferenceMode() =>
+        _currentMode == AppMode.I2I && _i2iEditMode == I2IEditMode.Inpaint;
+
+    private bool IsV5InpaintingReferenceMode() =>
+        IsInpaintingReferenceMode() && IsV5ModelKey(GetSelectedReferenceModel());
+
     private bool IsPreciseReferenceBlockedByAssetProtection() =>
-        IsPromptMode(_currentMode) && IsV45ModelKey(GetCurrentModelKey()) && IsAssetProtectionPaidFeatureLimitEnabled();
+        IsPromptMode(_currentMode) &&
+        !IsV5InpaintingReferenceMode() && PreciseReferenceRules.Supports(GetCurrentModelKey(), IsInpaintingReferenceMode()) &&
+        IsAssetProtectionPaidFeatureLimitEnabled();
 
-    private bool SupportsPreciseReferenceFeature()
-    {
-        if (!IsPromptMode(_currentMode)) return false;
-        return IsV45ModelKey(GetCurrentModelKey()) && !IsAssetProtectionPaidFeatureLimitEnabled();
-    }
+    private bool SupportsPreciseReferenceFeature() =>
+        IsPromptMode(_currentMode) &&
+        SupportsPreciseReferenceFeature(GetCurrentModelKey(), IsInpaintingReferenceMode());
 
-    private bool SupportsPreciseReferenceFeature(AppMode mode)
-    {
-        if (!IsPromptMode(mode)) return false;
-        return IsV45ModelKey(GetCurrentModelKey()) && !IsAssetProtectionPaidFeatureLimitEnabled();
-    }
+    private bool SupportsPreciseReferenceFeature(string model, bool inpainting) =>
+        !(inpainting && IsV5InpaintingReferenceMode()) && PreciseReferenceRules.Supports(model, inpainting) && !IsAssetProtectionPaidFeatureLimitEnabled();
 
     private bool CanEditVibeTransferFeature() =>
         SupportsVibeTransferFeature() &&
@@ -145,7 +169,9 @@ public sealed partial class MainWindow
         SupportsVibeTransferFeature() && _genVibeTransfers.Count > 0;
 
     private bool ShouldShowPreciseReferencePanel() =>
-        SupportsPreciseReferenceFeature() && _genPreciseReferences.Count > 0;
+        _genPreciseReferences.Count > 0 &&
+        (SupportsPreciseReferenceFeature() ||
+            (IsV5InpaintingReferenceMode() && !IsAssetProtectionPaidFeatureLimitEnabled()));
 
     private int EstimateCurrentRequestAnlasCost()
     {
@@ -201,11 +227,9 @@ public sealed partial class MainWindow
                 activeVibes.Count(v => !v.IsEncodedFile), activeVibes.Count, 0);
         }
 
-        int activePreciseCount = ActivePreciseReferenceCount();
-        if (IsV45ModelKey(model) && !IsAssetProtectionPaidFeatureLimitEnabled() && activePreciseCount > 0)
-        {
-            refCost += NovelAiAnlasCalculator.ReferenceCost(0, 0, activePreciseCount);
-        }
+        bool inpainting = _currentMode == AppMode.I2I && !imageToImage;
+        int activePreciseCount = ActivePreciseReferenceCount(model, inpainting);
+        refCost += NovelAiAnlasCalculator.ReferenceCost(0, 0, activePreciseCount);
 
         return _naiService.EstimateAnlas(cost with { ReferenceAnlas = refCost });
     }
@@ -231,16 +255,19 @@ public sealed partial class MainWindow
         int activeVibeCount = SupportsVibeTransferFeature() ? ActiveVibeTransferCount() : 0;
         int activePreciseCount = ActivePreciseReferenceCount();
 
-        if (activeVibeCount > 0 &&
-            activePreciseCount > 0 &&
-            !IsAssetProtectionPaidFeatureLimitEnabled() &&
-            IsV45ModelKey(GetCurrentModelKey()))
+        if (activeVibeCount > 0 && activePreciseCount > 0)
         {
             error = L("references.validation.mixed_reference_types");
             return false;
         }
 
-        if (RequiresEncodedVibeFileOnly() &&
+        if (activePreciseCount > MaxPreciseReferences)
+        {
+            error = Lf("references.error.precise_count_limit", MaxPreciseReferences);
+            return false;
+        }
+
+        if (activeVibeCount > 0 && RequiresEncodedVibeFileOnly() &&
             _genVibeTransfers.Any(x => !x.IsDisabled && !x.IsEncodedFile))
         {
             error = L("references.error.asset_protection_requires_encoded_vibe");
@@ -271,25 +298,18 @@ public sealed partial class MainWindow
         _genPreciseReferences.Clear();
     }
 
-    private async Task ApplyReferenceDataFromMetadataAsync(ImageMetadata? meta, AppMode? targetMode = null)
+    private async Task ApplyReferenceDataFromMetadataAsync(
+        ImageMetadata meta, List<string> notes, AppMode? targetMode = null)
     {
         _pendingReferenceImports++;
-        try { await RestoreReferenceDataFromMetadataAsync(meta, targetMode); }
+        try { await RestoreReferenceDataFromMetadataAsync(meta, notes, targetMode ?? _currentMode); }
         finally { _pendingReferenceImports--; }
     }
 
-    private async Task RestoreReferenceDataFromMetadataAsync(ImageMetadata? meta, AppMode? targetMode)
+    private async Task RestoreReferenceDataFromMetadataAsync(ImageMetadata meta, List<string> notes, AppMode mode)
     {
         int version = ++_referenceImportVersion;
         var restoredVibes = new List<VibeTransferEntry>();
-
-        if (meta == null)
-        {
-            ClearReferenceFeatures();
-            return;
-        }
-
-        AppMode mode = targetMode ?? _currentMode;
 
         if (SupportsVibeTransferFeature(mode))
         {
@@ -325,12 +345,19 @@ public sealed partial class MainWindow
         _genPreciseReferences.Clear();
         RecheckVibeTransferCacheState(refreshPanel: false);
 
-        if (SupportsPreciseReferenceFeature(mode))
+        bool skippedPreciseReferences = false;
+        if (IsPromptMode(mode))
         {
-            foreach (var reference in meta.PreciseReferences.Take(MaxPreciseReferences))
+            foreach (var reference in meta.PreciseReferences)
             {
                 if (string.IsNullOrWhiteSpace(reference.ImageBase64))
                     continue;
+
+                if (_genPreciseReferences.Count == MaxPreciseReferences)
+                {
+                    skippedPreciseReferences = true;
+                    break;
+                }
 
                 _genPreciseReferences.Add(new PreciseReferenceEntry
                 {
@@ -338,19 +365,19 @@ public sealed partial class MainWindow
                     ImageBase64 = reference.ImageBase64,
                     ReferenceType = reference.ReferenceType,
                     Strength = Math.Clamp(reference.Strength, 0, 1),
+                    V5Strength = Math.Clamp(reference.Strength, 0, PreciseReferenceRules.V5StrengthMax),
                     Fidelity = Math.Clamp(reference.Fidelity, 0, 1),
+                    PreferSameOutfit = reference.PreferSameOutfit,
                 });
             }
         }
-    }
 
-    private void AppendReferenceImportNotes(ImageMetadata? meta, List<string> notes)
-    {
-        if (meta == null) return;
-        if (meta.VibeTransfers.Count > 0)
-            notes.Add(Lf("references.imported.vibe_count", meta.VibeTransfers.Count));
-        if (meta.PreciseReferences.Count > 0)
-            notes.Add(Lf("references.imported.precise_count", meta.PreciseReferences.Count));
+        if (restoredVibes.Count > 0)
+            notes.Add(Lf("references.imported.vibe_count", restoredVibes.Count));
+        if (_genPreciseReferences.Count > 0)
+            notes.Add(Lf("references.imported.precise_count", _genPreciseReferences.Count));
+        if (skippedPreciseReferences)
+            notes.Add(Lf("references.imported.precise_skipped_limit", MaxPreciseReferences));
     }
 
     private async Task<string?> EnsureVibesEncodedAsync(string model, CancellationToken ct)
@@ -435,18 +462,19 @@ public sealed partial class MainWindow
 
     private List<PreciseReferenceInfo>? GetPreciseReferenceData()
     {
-        if (!SupportsPreciseReferenceFeature()) return null;
-        if (ActiveVibeTransferCount() > 0) return null;
+        if (!CanEditPreciseReferenceFeature()) return null;
 
-        var result = _genPreciseReferences
-            .Where(x => !x.IsDisabled && !string.IsNullOrWhiteSpace(x.ImageBase64))
+        string model = GetCurrentModelKey();
+        bool isV5 = IsV5ModelKey(model);
+        var result = GetActivePreciseReferences(model)
             .Select(x => new PreciseReferenceInfo
             {
                 FileName = x.FileName,
                 ImageBase64 = x.ImageBase64,
                 ReferenceType = x.ReferenceType,
-                Strength = Math.Clamp(x.Strength, 0, 1),
-                Fidelity = Math.Clamp(x.Fidelity, 0, 1),
+                Strength = Math.Clamp(x.GetStrength(isV5), 0, PreciseReferenceRules.MaxStrength(model)),
+                Fidelity = isV5 ? 1 : Math.Clamp(x.Fidelity, 0, 1),
+                PreferSameOutfit = isV5 && PreciseReferenceRules.PrefersSameOutfit(x.ReferenceType, x.PreferSameOutfit),
             })
             .ToList();
 

@@ -295,9 +295,9 @@ public sealed partial class MainWindow
         sourceParameters ??= _settings.Settings.GenParameters;
         sourceParameters = CreateGenEnhanceParameters(sourceParameters, sourceParameters.DenoiseStrength,
             sourceParameters.DenoiseNoise);
-        if (!TryValidateCharacterCount(out string characterError))
+        if (!TryValidateReferenceRequest(out string referenceError))
         {
-            TxtStatus.Text = characterError;
+            TxtStatus.Text = referenceError;
             return false;
         }
         var options = await ShowGenEnhanceSettingsDialogAsync(width, height, sourceParameters);
@@ -413,6 +413,12 @@ public sealed partial class MainWindow
                 if (_currentMode != sourceWorkspace)
                 {
                     TxtStatus.Text = L("enhance.workspace_changed");
+                    return false;
+                }
+
+                if (!TryValidateReferenceRequest(out string referenceError))
+                {
+                    TxtStatus.Text = referenceError;
                     return false;
                 }
 
