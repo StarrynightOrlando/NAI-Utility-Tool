@@ -46,7 +46,7 @@ NAI Utility Tool 是一个面向 NovelAI 图像工作流的 Windows 桌面客户
 ### 参考图与 Vibe
 
 - 支持 NAI 官方 Vibe Transfer。
-- 支持 NAI 官方 Precise Reference，并可选择角色、风格或角色加风格参考类型。
+- V5 Curated 和 Full 支持角色、风格和服装精确参考，可组合多张参考图。角色及角色加风格模式可选「优先相同服装」，强度最高为 5.0。V5 局部重绘不发送精确参考。V4.5 保留强度和保真度滑条。
 - 支持本地 Vibe 预编码缓存，减少重复编码消耗。
 - 提供 Vibe 预编码管理器，可查看、清理、重定位原图和导出编码文件。
 - 可选自动复制 Vibe 原图到本地工作目录，便于长期管理参考素材。
@@ -212,6 +212,8 @@ dotnet build .\src\NAITool\NAITool.csproj -c Debug -p:Platform=x64
 也可以在 Visual Studio 或 Rider 中打开 `NAITool.sln`，运行 `src/NAITool/NAITool.csproj` 进行调试。
 
 首次启动会显示快速导览，可配置语言、NovelAI API Token、资产保护模式和可选反推模型目录。
+
+如果出现 `The SSL connection could not be established`，先检查「设置 → 网络」中的「使用代理」。使用本机代理时，填写代理客户端当前监听的 HTTP 或混合代理端口。可以直连 NovelAI 时，关闭此开关即可。端口修改对下一次请求生效，可先用账号连接测试验证，无需生图。
 
 ## 发布
 

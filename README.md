@@ -46,7 +46,7 @@ The current project version is `1.3.1`. The project is still evolving quickly, a
 ### Reference Images and Vibe
 
 - Supports official NAI Vibe Transfer.
-- Supports official NAI Precise Reference, with character, style, and character-plus-style reference types.
+- V5 Curated and Full support character, style, and outfit references across multiple images. Character and Character & Style offer “Prefer same outfit”. Strength goes up to 5.0. V5 inpainting omits precise references. V4.5 retains both Strength and Fidelity.
 - Supports local Vibe pre-encode caching to avoid repeated encoding cost.
 - Includes a Vibe pre-encode manager for viewing, cleaning, relocating source images, and exporting encoded files.
 - Can optionally copy Vibe source images into the local workspace for long-term reference management.
@@ -218,6 +218,8 @@ After a full build, run the launcher from the repository root:
 You can also open `NAITool.sln` in Visual Studio or Rider and run `src/NAITool/NAITool.csproj` for debugging.
 
 On first launch, the quick tour can configure language, NovelAI API token, asset-protection mode, and the optional reverse tagger model directory.
+
+If you see `The SSL connection could not be established`, check **Settings → Network → Use proxy**. When using a local proxy, enter the HTTP or mixed-proxy port that your proxy client currently listens on. If your connection can reach NovelAI directly, turn off this switch. Port changes apply to the next request. Use the account connection test to check connectivity without generating an image.
 
 ## Publish
 
