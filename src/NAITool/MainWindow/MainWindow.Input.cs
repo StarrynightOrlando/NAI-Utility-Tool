@@ -356,7 +356,7 @@ public sealed partial class MainWindow
         _ = ShowHistoryImageAsync(targetPath);
         int row = _historyRows.FindRow(targetPath);
         if (row >= 0)
-            HistoryListView.ScrollIntoView(_historyRows.GetRow(row), ScrollIntoViewAlignment.Leading);
+            HistoryListView.ScrollIntoView(_historyRows.GetScrollTarget(row), ScrollIntoViewAlignment.Leading);
 
         return true;
     }

@@ -94,16 +94,19 @@ Check(rows.FindRow(anchor) == -1, "Deleted anchor is not a stale scroll target")
 Check(pendingRow.Items[0].ThumbnailWidth == 220, "Previously realized rows remain immutable after resizing");
 rows.Reset(HistoryFileIndex.Empty, [pending], 4, 220);
 Check(rows.Count == 2 && rows.GetRow(1).Items[0].PendingId == "pending-1", "Pending-only date is visible with empty disk history");
-rows.Reset(new HistoryFileIndex(catalog.Where(pair => string.CompareOrdinal(pair.Key, "2026-09-10") <= 0)), [], 4, 220);
-Check(rows.GetRow(0).DateLabel == "2026-09-10", "Date selection excludes newer days");
-Check(rows.FindRow(generated) == -1, "Newer file cannot scroll into excluded date");
+var picked = new HistoryLocation("2026-09-10");
+rows.Reset(updated, [], 4, 220, loadedRows: 64, focus: picked);
+Check(rows.Count == 128 && rows.CachedRowCount == 0 && rows.FirstRow > 0 && rows.HasNewer && rows.HasOlder,
+    "A date jump in a large gallery opens two pages without realizing intervening images");
+Check(rows.GetRow(64).DateLabel == picked.Date && rows.GetRow(64).IsSeparator &&
+    rows.FindRow(generated) >= 0 && rows.FindRow(generated) < rows.FirstRow, "Date selection preserves newer days");
 Check(resets == 8, "Exactly one collection notification for each reset");
 Console.WriteLine($"200000-file index and random-access checks: {watch.ElapsedMilliseconds} ms; reset allocation: {indexBytes:N0} bytes.");
 
-// A loaded prefix defines the scrollbar extent; virtualization/cache eviction do not shrink it.
+// The loaded span defines the scrollbar extent; virtualization/cache eviction do not shrink it.
 var pagedRows = new HistoryRowSource();
 pagedRows.Reset(files, [], 1, 228, 140, loadedRows: 64);
-Check(pagedRows.Count == 64 && pagedRows.TotalCount == 200_100 && pagedRows.HasMore,
+Check(pagedRows.Count == 64 && pagedRows.TotalCount == 200_100 && pagedRows.HasOlder,
     "Initial scrollbar covers the first batch, not the complete catalog");
 Check(pagedRows.CachedRowCount == 0, "Loading a page does not eagerly create all cells");
 var stableRow = pagedRows.GetRow(1);
@@ -125,18 +128,107 @@ Check(stableCell.ThumbnailWidth == 456 && stableCell.ThumbnailHeight == 280 && r
 pagedRows.ResizeCells(456, 280);
 Check(resizedProperties.Count == 2 && addedRows == 0, "Unchanged dimensions do not issue collection or property notifications");
 Check(pagedRows.GetRow(2).Items[0].ThumbnailHeight == 280, "Newly realized cells use the resized dimensions");
-pagedRows.LoadMore(64);
+pagedRows.LoadPage(HistoryPage.Older, 64);
 Check(addedRows == 64 && pagedRows.Count == 128 && ReferenceEquals(pagedRows.GetRow(1), stableRow),
     "Appending extends the loaded range while retaining the browsed row");
 ThrowsOutOfRange(() => pagedRows.GetRow(128));
-pagedRows.LoadMore(-1);
+pagedRows.LoadPage(HistoryPage.Older, -1);
 Check(pagedRows.Count == 128, "Invalid page count cannot shrink the loaded extent");
 var shortPage = new HistoryRowSource();
 shortPage.Reset(new HistoryFileIndex(new[] { new KeyValuePair<string, string[]>("2026-09-18", files.Take(9).ToArray()) }),
     [], 1, 228, loadedRows: 2);
-shortPage.LoadMore(int.MaxValue);
-Check(shortPage.Count == 10 && !shortPage.HasMore && shortPage.GetRow(9).Items[0].FilePath == files[8],
+shortPage.LoadPage(HistoryPage.Older, int.MaxValue);
+Check(shortPage.Count == 10 && !shortPage.HasOlder && shortPage.GetRow(9).Items[0].FilePath == files[8],
     "Final partial page is bounded and remains reachable without overflow");
+
+// Exactly 63 images plus the first date header fill the initial page.
+var acrossDays = new HistoryFileIndex(files.Days.Take(6).Select(day =>
+    new KeyValuePair<string, string[]>(day.Date, day.Files[..63])));
+var scrolling = new HistoryRowSource();
+scrolling.Reset(acrossDays, [], 1, 228, loadedRows: 64);
+Check(scrolling.NeededPage(-1, -1) == HistoryPage.None && scrolling.NeededPage(20, 19) == HistoryPage.None &&
+    scrolling.NeededPage(60, 64) == HistoryPage.None,
+    "Unmeasured and stale viewports must not request a page");
+Check(scrolling.NeededPage(0, 4) == HistoryPage.None && scrolling.NeededPage(48, 52) == HistoryPage.None &&
+    scrolling.NeededPage(49, 53) == HistoryPage.Older,
+    "Prefetch starts two visible screens before the loaded end");
+while (scrolling.HasOlder)
+{
+    int previous = scrolling.Count;
+    Check(scrolling.NeededPage(previous - 4, previous - 1) == HistoryPage.Older, "Each newly reached bottom requests another page");
+    scrolling.LoadPage(HistoryPage.Older, 64);
+    Check(scrolling.Count == previous + 64 && scrolling.GetRow(previous).IsSeparator,
+        "The next date starts immediately after the loaded page");
+    Check(scrolling.NeededPage(previous - 4, previous - 1) == HistoryPage.None, "A repeated layout at the old bottom cannot double-load");
+}
+Check(scrolling.NeededPage(scrolling.Count - 4, scrolling.Count - 1) == HistoryPage.None &&
+    scrolling.GetRow(scrolling.Count - 1).Items.Single().FilePath == acrossDays[^1],
+    "The last image is reachable and ends prefetching");
+scrolling.Reset(acrossDays, [], 1, 228, loadedRows: 64);
+int nextDayRow = scrolling.FindRow(acrossDays[63]);
+ThrowsOutOfRange(() => scrolling.GetRow(nextDayRow));
+Check(scrolling.GetScrollTarget(nextDayRow).Items.Single().FilePath == acrossDays[63] && scrolling.Count == 66,
+    "Keyboard navigation can cross an unloaded date separator before the queued prefetch runs");
+ThrowsOutOfRange(() => scrolling.GetScrollTarget(-1));
+ThrowsOutOfRange(() => scrolling.GetScrollTarget(scrolling.TotalCount));
+Check(scrolling.Count == 66, "Invalid targets cannot expand the list");
+
+// Starting in the middle must support both directions without invalidating realized rows.
+var middle = new HistoryLocation(acrossDays.Days[3].Date);
+var both = new HistoryRowSource();
+both.Reset(acrossDays, [], 1, 228, loadedRows: 64, focus: middle);
+var header = both.GetRow(64);
+var card = both.GetRow(65);
+Check(both.FirstRow == 128 && both.Count == 128 && header.CatalogIndex == 192 && header.DateLabel == middle.Date,
+    "A selected date starts one page inside the loaded span");
+Check(both.NeededPage(10, 14) == HistoryPage.Newer && both.NeededPage(11, 15) == HistoryPage.None &&
+    both.NeededPage(113, 117) == HistoryPage.Older, "Visible rows drive symmetric prefetch at either edge");
+int prepended = 0;
+void OnPrepend(object? sender, NotifyCollectionChangedEventArgs args)
+{
+    prepended++;
+    Check(args.Action == NotifyCollectionChangedAction.Add && args.NewStartingIndex == 0 && args.NewItems?.Count == 1 &&
+        ReferenceEquals(args.NewItems[0], both.GetRow(0)) && both.GetRow(0).CatalogIndex == 128 - prepended,
+        "Each new row is inserted at the head in reverse order");
+}
+both.CollectionChanged += OnPrepend;
+both.LoadPage(HistoryPage.Newer);
+Check(prepended == 64 && both.FirstRow == 64 && both.IndexOf(header) == 128 && ReferenceEquals(both.GetRow(129), card),
+    "Prepending shifts list indices but preserves row and cell identity");
+both.LoadPage(HistoryPage.Newer, -1);
+Check(both.FirstRow == 64, "A negative prepend cannot shrink the list");
+both.LoadPage(HistoryPage.Newer, int.MaxValue);
+both.CollectionChanged -= OnPrepend;
+Check(prepended == 128 && !both.HasNewer && both.HasOlder && both.NeededPage(0, 3) == HistoryPage.None,
+    "Newer pages stop at the newest header without affecting the older edge");
+both.LoadPage(HistoryPage.Older, int.MaxValue);
+Check(both.Count == both.TotalCount && !both.HasOlder && both.IndexOf(card) == card.CatalogIndex &&
+    both.Cast<HistoryRow>().SelectMany(row => row.Items).Select(item => item.FilePath).SequenceEqual(acrossDays),
+    "Alternating directions yields every file in order, including evicted rows");
+
+both.Reset(acrossDays, [], 1, 228, loadedRows: 64, focus: middle);
+int previousFile = both.FindRow(acrossDays[125]);
+Check(previousFile == both.FirstRow - 1 && both.IndexOf(both.GetScrollTarget(previousFile)) == 0,
+    "An up-arrow target just before the loaded span can be exposed before prefetch");
+var retained = new HistoryLocation(middle.Date, acrossDays[189], CatalogIndex: both.FindRow(acrossDays[189]));
+int previousLocal = both.Locate(retained) - both.FirstRow;
+both.Reset(acrossDays, [pending], 1, 228, loadedRows: 64, focus: retained);
+Check(both.Locate(retained) - both.FirstRow == previousLocal && both.GetRow(previousLocal).Items[0].FilePath == retained.Path,
+    "A new pending image above the window preserves the current local position");
+both.Reset(acrossDays, [], 5, 228, loadedRows: 10, focus: retained);
+Check(both.Count == 20 && both.GetRow(10).Items.Any(item => item.FilePath == retained.Path),
+    "Regrouping into gallery columns centers the loaded span on the same file");
+var sparse = acrossDays.Filter(new HashSet<string> { acrossDays[0], acrossDays[^1] });
+both.Reset(sparse, [], 1, 228, loadedRows: 64, focus: middle);
+Check(both.Locate(middle) == 2 && both.Locate(new HistoryLocation("2099-01-01")) == 0 &&
+    both.Locate(new HistoryLocation("1900-01-01")) == 2, "Empty dates resolve to an available favorites group");
+both.Reset(files, [], 1, 228, loadedRows: 64);
+var distant = both.GetScrollTarget(175000);
+Check(both.Count == 128 && both.IndexOf(distant) == 64 && both.CachedRowCount == 1,
+    "A distant navigation target does not materialize the entire intervening catalog");
+both.GetScrollTarget(0);
+Check(both.IndexOf(distant) == -1 && both.FirstRow == 0 && both.Count == 64,
+    "Returning to the newest image rejects items outside the new span");
 
 // Isolated temporary directory: never scan, modify, or remove real user history.
 var fixture = Directory.CreateTempSubdirectory("NAITool-history-tests-");

@@ -10,7 +10,6 @@ namespace NAITool;
 
 public sealed partial class MainWindow
 {
-    private const int HistoryPageRows = 64;
     private readonly HistoryRowSource _historyRows = new();
     private ScrollViewer? _historyListScrollViewer;
     private XamlRoot? _historyXamlRoot;
@@ -22,7 +21,7 @@ public sealed partial class MainWindow
     private HistoryAnchor? _historyPendingAnchor;
     private int _historyAnchorRow = -1;
     private bool _historyRestoringAnchor;
-    private sealed record HistoryAnchor(string? Path, string? PendingId, string? Date, int Row, double ViewportY, double RowFraction = 0);
+    private sealed record HistoryAnchor(HistoryLocation Location, double ViewportY, double RowFraction = 0);
     private bool _historyLoadMoreQueued;
 
     private void RefreshHistoryPanel(bool resetScroll = false)
@@ -37,12 +36,11 @@ public sealed partial class MainWindow
             if (_historyClosed) return;
             bool reset = _historyResetScrollRequested;
             _historyResetScrollRequested = false;
-            var anchor = reset ? new HistoryAnchor(null, null, null, 0, 0) : CaptureHistoryAnchor();
+            var anchor = (reset ? null : CaptureHistoryAnchor())
+                ?? new HistoryAnchor(new HistoryLocation(_selectedHistoryDate), 0);
             _historyRestoringAnchor = false;
-            _historyRows.Reset(_historyFiles, _historyPendingItems.Where(item =>
-                    !IsShowingHistoryFavorites && item.DateKey != null && IsHistoryDateVisibleForSelection(item.DateKey, _selectedHistoryDate)),
-                _historyColumns, _historyCellWidth, _historyCellHeight,
-                reset ? HistoryPageRows : Math.Max(HistoryPageRows, _historyRows.Count));
+            _historyRows.Reset(_historyFiles, IsShowingHistoryFavorites ? [] : _historyPendingItems,
+                _historyColumns, _historyCellWidth, _historyCellHeight, HistoryRowSource.PageSize, anchor.Location);
             HistoryEmptyState.Text = L(IsShowingHistoryFavorites ? "gallery.favorites_empty" : "history.empty");
             HistoryEmptyState.Visibility = _historyRows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             HistoryListView.Visibility = _historyRows.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
@@ -53,6 +51,19 @@ public sealed partial class MainWindow
     }
 
     private void OnHistoryListSizeChanged(object sender, SizeChangedEventArgs e) => UpdateHistoryLayout();
+
+    private void OnHistoryContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
+    {
+        if (!args.InRecycleQueue && args.Item is HistoryRow row)
+            SizeHistoryContainer(args.ItemContainer, row);
+    }
+
+    private void SizeHistoryContainer(SelectorItem container, HistoryRow row)
+    {
+        // A recycled ItemsControl can measure at zero before its thumbnails bind. Reserve the
+        // cell height plus the host's 2-DIP padding and 2-DIP margin on each vertical edge.
+        container.MinHeight = row.IsSeparator ? 0 : _historyCellHeight + 8;
+    }
 
     private void OnGalleryImageSizeChanged(object sender, RangeBaseValueChangedEventArgs e)
     {
@@ -85,8 +96,17 @@ public sealed partial class MainWindow
         {
             _historyRows.ResizeCells(cellWidth, cellHeight);
             // Realized rows can outlive the bounded row cache.
-            foreach (var image in _historyRealizedImages)
-                if (image.DataContext is HistoryListItem item) item.Resize(cellWidth, cellHeight);
+            if (HistoryListView.ItemsPanelRoot is { } panel)
+            {
+                foreach (var container in panel.Children.OfType<ListViewItem>())
+                {
+                    // A fast mode change can resize a prepared container before Content is set.
+                    var row = container.Content as HistoryRow ?? HistoryListView.ItemFromContainer(container) as HistoryRow;
+                    if (row == null) continue;
+                    SizeHistoryContainer(container, row);
+                    foreach (var item in row.Items) item.Resize(cellWidth, cellHeight);
+                }
+            }
             RestoreHistoryAnchor(scrollIntoView: false);
             QueueHistoryThumbnailPump();
         }
@@ -102,8 +122,7 @@ public sealed partial class MainWindow
             .Where(entry => entry.Top + entry.Container.ActualHeight > 0 && entry.Top < viewport.ViewportHeight)
             .OrderBy(entry => Math.Abs(entry.Top + entry.Container.ActualHeight / 2 - viewport.ViewportHeight / 2))
             .Select(entry => entry.Container.Content is HistoryRow row
-                ? new HistoryAnchor(row.Items.FirstOrDefault()?.FilePath, row.Items.FirstOrDefault()?.PendingId,
-                    row.DateLabel, row.Index, viewport.ViewportHeight / 2,
+                ? new HistoryAnchor(row.Location, viewport.ViewportHeight / 2,
                     Math.Clamp((viewport.ViewportHeight / 2 - entry.Top) / Math.Max(1, entry.Container.ActualHeight), 0, 1))
                 : null).FirstOrDefault(anchor => anchor != null);
     }
@@ -115,21 +134,30 @@ public sealed partial class MainWindow
             _historyPendingAnchor = null;
             return;
         }
-        var anchor = _historyPendingAnchor;
-        int row = _historyRows.FindRow(anchor.Path, anchor.PendingId, anchor.Date);
-        if (row >= _historyRows.Count) _historyRows.LoadMore(row - _historyRows.Count + 1);
-        _historyAnchorRow = row < 0 ? Math.Clamp(anchor.Row, 0, _historyRows.Count - 1) : row;
+        _historyAnchorRow = _historyRows.Locate(_historyPendingAnchor.Location);
+        var target = _historyRows.GetScrollTarget(_historyAnchorRow);
         _historyRestoringAnchor = true;
-        if (scrollIntoView || HistoryListView.ContainerFromIndex(_historyAnchorRow) == null)
-            HistoryListView.ScrollIntoView(_historyRows.GetRow(_historyAnchorRow), ScrollIntoViewAlignment.Leading);
+        if (scrollIntoView || HistoryListView.ContainerFromIndex(_historyAnchorRow - _historyRows.FirstRow) == null)
+            HistoryListView.ScrollIntoView(target, ScrollIntoViewAlignment.Leading);
     }
 
     private void OnHistoryLayoutUpdated(object? sender, object e)
     {
+        // The list can be Loaded while collapsed, before its template has a ScrollViewer.
+        if (_historyListScrollViewer is not { IsLoaded: true } &&
+            HistoryListView.IsLoaded && HistoryListView.ItemsPanelRoot != null)
+            SetHistoryScrollViewer(FindHistoryDescendant<ScrollViewer>(HistoryListView));
+
+        TryCompleteHistoryAnchorRestore();
         QueueHistoryLoadMore();
+    }
+
+    private void TryCompleteHistoryAnchorRestore()
+    {
+        int index = _historyAnchorRow - _historyRows.FirstRow;
         if (!_historyRestoringAnchor || _historyRefreshQueued || _historyPendingAnchor == null ||
-            _historyListScrollViewer == null || HistoryListView.ContainerFromIndex(_historyAnchorRow) is not ListViewItem container ||
-            _historyRows.IndexOf(container.Content) != _historyAnchorRow)
+            _historyListScrollViewer == null || (uint)index >= (uint)_historyRows.Count ||
+            HistoryListView.ContainerFromIndex(index) is not ListViewItem container || _historyRows.IndexOf(container.Content) != index)
             return;
 
         var anchor = _historyPendingAnchor;
@@ -146,12 +174,6 @@ public sealed partial class MainWindow
         if (_historyXamlRoot != null) _historyXamlRoot.Changed -= OnHistoryXamlRootChanged;
         _historyXamlRoot = HistoryListView.XamlRoot;
         if (_historyXamlRoot != null) _historyXamlRoot.Changed += OnHistoryXamlRootChanged;
-        _historyListScrollViewer = FindHistoryDescendant<ScrollViewer>(HistoryListView);
-        if (_historyListScrollViewer != null)
-        {
-            _historyListScrollViewer.ViewChanged -= OnHistoryThumbnailViewportChanged;
-            _historyListScrollViewer.ViewChanged += OnHistoryThumbnailViewportChanged;
-        }
         UpdateHistoryLayout();
         RestoreHistoryAnchor();
         QueueHistoryThumbnailPump();
@@ -161,29 +183,58 @@ public sealed partial class MainWindow
     {
         if (_historyXamlRoot != null) _historyXamlRoot.Changed -= OnHistoryXamlRootChanged;
         _historyXamlRoot = null;
-        if (_historyListScrollViewer != null) _historyListScrollViewer.ViewChanged -= OnHistoryThumbnailViewportChanged;
-        _historyListScrollViewer = null;
+        SetHistoryScrollViewer(null);
         CancelHistoryThumbnailRequests();
     }
 
-    private void OnHistoryThumbnailViewportChanged(object? sender, ScrollViewerViewChangedEventArgs e)
+    private void SetHistoryScrollViewer(ScrollViewer? viewer)
+    {
+        if (_historyListScrollViewer != null) _historyListScrollViewer.ViewChanged -= OnHistoryViewportChanged;
+        _historyListScrollViewer = viewer;
+        if (viewer != null) viewer.ViewChanged += OnHistoryViewportChanged;
+    }
+
+    private void OnHistoryViewportChanged(object? sender, ScrollViewerViewChangedEventArgs e)
     {
         QueueHistoryThumbnailPump();
-        if (!e.IsIntermediate) QueueHistoryLoadMore();
+        QueueHistoryLoadMore();
+    }
+
+    private HistoryPage GetNeededHistoryPage()
+    {
+        if (_historyClosed || _historyRefreshQueued || _historyResizePointerId != null ||
+            (!_historyRows.HasOlder && !_historyRows.HasNewer) || PanelHistory.Visibility != Visibility.Visible || !HistoryListView.IsLoaded ||
+            HistoryListView.Visibility != Visibility.Visible || HistoryListView.ItemsPanelRoot is not ItemsStackPanel panel)
+            return HistoryPage.None;
+
+        // A jump from the very top can leave the old viewport visible for one layout.
+        // Don't prepend again before WinUI has scrolled to the shifted row.
+        if (panel.FirstVisibleIndex == 0 && _historyRestoringAnchor && _historyListScrollViewer != null &&
+            _historyAnchorRow - _historyRows.FirstRow > panel.LastVisibleIndex)
+            return HistoryPage.None;
+        return _historyRows.NeededPage(panel.FirstVisibleIndex, panel.LastVisibleIndex);
     }
 
     private void QueueHistoryLoadMore()
     {
-        if (_historyLoadMoreQueued || _historyClosed || !_historyRows.HasMore || _historyRestoringAnchor ||
-            _historyRefreshQueued || _historyResizePointerId != null || PanelHistory.Visibility != Visibility.Visible) return;
-        _historyLoadMoreQueued = true;
-        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+        if (_historyLoadMoreQueued || GetNeededHistoryPage() == HistoryPage.None) return;
+        _historyLoadMoreQueued = DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
         {
             _historyLoadMoreQueued = false;
-            if (_historyClosed || _historyRestoringAnchor || _historyRefreshQueued || _historyResizePointerId != null ||
-                PanelHistory.Visibility != Visibility.Visible || _historyListScrollViewer is not { ViewportHeight: > 0 } viewer) return;
-            if (viewer.ScrollableHeight - viewer.VerticalOffset <= viewer.ViewportHeight * 2)
-                _historyRows.LoadMore(HistoryPageRows);
+            var page = GetNeededHistoryPage();
+            // KeepItemsInView preserves the viewport during normal prefetch. At index zero
+            // WinUI instead sticks to the top, which would immediately request another page.
+            HistoryAnchor? topAnchor = null;
+            if (page == HistoryPage.Newer && HistoryListView.ItemsPanelRoot is ItemsStackPanel { FirstVisibleIndex: 0 } &&
+                _historyListScrollViewer is { } viewer)
+                topAnchor = new HistoryAnchor(_historyRows.GetRow(0).Location, -viewer.VerticalOffset);
+
+            _historyRows.LoadPage(page);
+            if (topAnchor != null)
+            {
+                _historyPendingAnchor = topAnchor;
+                RestoreHistoryAnchor();
+            }
         });
     }
 

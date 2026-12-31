@@ -125,8 +125,7 @@ public sealed partial class MainWindow
             HistoryDatePicker.Date = DateTimeOffset.ParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture);
         }
         BuildHistoryFileList();
-        if (IsHistoryDateVisibleForSelection(date, _selectedHistoryDate))
-            RefreshHistoryPanel(resetScroll);
+        RefreshHistoryPanel(resetScroll);
     }
 
     private void RemoveHistoryFile(string path)
@@ -140,15 +139,12 @@ public sealed partial class MainWindow
 
     private void BuildHistoryFileList()
     {
-        _historyFiles = _selectedHistoryDate == null ? HistoryFileIndex.Empty : new HistoryFileIndex(
-            _historyAvailableDates.Where(date => IsHistoryDateVisibleForSelection(date, _selectedHistoryDate))
-                .Select(date => new KeyValuePair<string, string[]>(date, _historyByDate[date])));
+        // The picker jumps to a date within the catalog. Both sides stay navigable.
+        _historyFiles = new HistoryFileIndex(_historyAvailableDates
+            .Select(date => new KeyValuePair<string, string[]>(date, _historyByDate[date])));
         if (IsShowingHistoryFavorites)
             _historyFiles = _historyFavoriteSnapshot == null ? HistoryFileIndex.Empty : _historyFiles.Filter(_historyFavoriteSnapshot);
     }
-
-    private static bool IsHistoryDateVisibleForSelection(string date, string? selectedDate) =>
-        selectedDate == null || string.CompareOrdinal(date, selectedDate) <= 0;
 
     private static string? GetDateFromFilePath(string filePath) => Path.GetFileName(Path.GetDirectoryName(filePath));
 
@@ -163,8 +159,7 @@ public sealed partial class MainWindow
         }
         string pendingId = $"pending_{++_historyPendingSequence}";
         _historyPendingItems.Insert(0, HistoryListItem.CreatePending(pendingId, date, 140, 140));
-        BuildHistoryFileList();
-        if (IsHistoryDateVisibleForSelection(date, _selectedHistoryDate)) RefreshHistoryPanel(resetScroll);
+        RefreshHistoryPanel(resetScroll);
         return pendingId;
     }
 
@@ -172,7 +167,11 @@ public sealed partial class MainWindow
     {
         // Keep an anchor on a pending row valid when it becomes a saved file.
         var anchor = CaptureHistoryAnchor();
-        if (anchor?.PendingId == pendingId) anchor = anchor with { Path = filePath, PendingId = null };
+        if (anchor?.Location.PendingId == pendingId)
+            anchor = anchor with
+            {
+                Location = new HistoryLocation(GetDateFromFilePath(filePath), filePath, CatalogIndex: anchor.Location.CatalogIndex),
+            };
         _historyPendingAnchor = anchor;
         _historyPendingItems.RemoveAll(item => item.PendingId == pendingId);
         // An offscreen result may never be realized; do not retain animation markers forever.
@@ -195,6 +194,7 @@ public sealed partial class MainWindow
         CancelHistoryThumbnailRequests();
         if (_historyXamlRoot != null) _historyXamlRoot.Changed -= OnHistoryXamlRootChanged;
         HistoryListView.LayoutUpdated -= OnHistoryLayoutUpdated;
+        SetHistoryScrollViewer(null);
     }
 
     private void SetupHistoryDateRefreshTimer()

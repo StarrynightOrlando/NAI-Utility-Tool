@@ -3,17 +3,33 @@ using System.Collections.Specialized;
 
 namespace NAITool;
 
-public sealed record HistoryRow(int Version, int Index, string DateLabel, bool IsSeparator, IReadOnlyList<HistoryListItem> Items);
+public enum HistoryPage { None, Newer, Older }
+
+public readonly record struct HistoryLocation(string? Date, string? Path = null, string? PendingId = null, int? CatalogIndex = null);
+
+public sealed record HistoryRow(int Version, int CatalogIndex, string DateLabel, bool IsSeparator, IReadOnlyList<HistoryListItem> Items)
+{
+    public HistoryLocation Location
+    {
+        get
+        {
+            var first = Items.FirstOrDefault();
+            return new HistoryLocation(DateLabel, first?.FilePath, first?.PendingId, CatalogIndex);
+        }
+    }
+}
 
 /// <summary>
 /// Random-access data virtualization for the single shared ListView. Only requested rows are
-/// materialized; Count covers the loaded prefix and TotalCount covers the catalog.
+/// materialized. IList indices are relative to FirstRow. Row identity and lookups use
+/// catalog indices so prepending a page never renumbers cached or visible rows.
 /// The gallery uses several cells per virtualized row, keeping full-width date separators.
 /// All mutation and access is owned by the UI thread.
 /// </summary>
 public sealed class HistoryRowSource : IList, INotifyCollectionChanged
 {
     private sealed record Group(string Date, string[] Files, HistoryListItem[] Pending, int Start, int Count);
+    public const int PageSize = 64;
     public const int CacheLimit = 256;
     private readonly List<Group> _groups = [];
     private readonly Dictionary<string, Group> _groupsByDate = new(StringComparer.Ordinal);
@@ -23,15 +39,19 @@ public sealed class HistoryRowSource : IList, INotifyCollectionChanged
     private int _columns = 1;
     private double _cellWidth = 220;
     private double _cellHeight = 140;
+    public int FirstRow { get; private set; }
     public int Count { get; private set; }
     public int TotalCount { get; private set; }
-    public bool HasMore => Count < TotalCount;
+    public bool HasNewer => FirstRow > 0;
+    public bool HasOlder => FirstRow + Count < TotalCount;
     public int CachedRowCount => _cache.Count;
     public event NotifyCollectionChangedEventHandler? CollectionChanged;
 
     public void Reset(HistoryFileIndex files, IEnumerable<HistoryListItem> pending, int columns, double cellWidth, double cellHeight = 140,
-        int loadedRows = int.MaxValue)
+        int loadedRows = int.MaxValue, HistoryLocation? focus = null)
     {
+        bool sameColumns = _columns == Math.Max(1, columns);
+        int previousCount = Count;
         _version++;
         _columns = Math.Max(1, columns);
         _cellWidth = Math.Max(24, cellWidth);
@@ -56,8 +76,38 @@ public sealed class HistoryRowSource : IList, INotifyCollectionChanged
             _groupsByDate.Add(date, group);
             TotalCount = checked(TotalCount + group.Count);
         }
-        Count = Math.Clamp(loadedRows, 0, TotalCount);
+        int target = focus is { } location ? Locate(location) : 0;
+        // Preserve the loaded span across insertions and deletions. Date jumps and
+        // column changes instead open one page on either side of the new position.
+        int previousIndex = (focus?.CatalogIndex ?? -1) - FirstRow;
+        if (sameColumns && (uint)previousIndex < (uint)previousCount)
+        {
+            FirstRow = Math.Max(0, target - previousIndex);
+            Count = Math.Min(TotalCount - FirstRow, Math.Max(loadedRows, previousCount));
+        }
+        else
+        {
+            OpenWindow(target, Math.Max(0, loadedRows));
+        }
         CollectionChanged?.Invoke(this, new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Reset));
+    }
+
+    private void OpenWindow(int target, int pageSize)
+    {
+        FirstRow = Math.Max(0, target - pageSize);
+        Count = target - FirstRow + Math.Min(TotalCount - target, pageSize);
+    }
+
+    public int Locate(HistoryLocation location)
+    {
+        if (TotalCount == 0) return 0;
+        int index = FindRow(location.Path, location.PendingId, location.Date);
+        if (index >= 0) return index;
+        if (location.CatalogIndex is int previous) return Math.Clamp(previous, 0, TotalCount - 1);
+        if (location.Date == null) return 0;
+        // Today may be empty, or the selected day may have no favorites.
+        return (_groups.FirstOrDefault(group => string.CompareOrdinal(group.Date, location.Date) <= 0)
+            ?? _groups[^1]).Start;
     }
 
     public void ResizeCells(double width, double height)
@@ -68,12 +118,44 @@ public sealed class HistoryRowSource : IList, INotifyCollectionChanged
             foreach (var item in row.Items) item.Resize(_cellWidth, _cellHeight);
     }
 
-    public void LoadMore(int rows)
+    // Prefetch two visible screens. The pixel extent is only an estimate for mixed-height rows.
+    public HistoryPage NeededPage(int firstVisible, int lastVisible)
     {
-        int target = (int)Math.Min(TotalCount, (long)Count + Math.Max(0, rows));
-        while (Count < target)
+        if (firstVisible < 0 || lastVisible < firstVisible || lastVisible >= Count) return HistoryPage.None;
+        long threshold = 2L * (lastVisible - firstVisible + 1);
+        int remaining = Count - lastVisible - 1;
+        if (HasNewer && firstVisible <= threshold && (!HasOlder || firstVisible <= remaining))
+            return HistoryPage.Newer;
+        return HasOlder && remaining <= threshold ? HistoryPage.Older : HistoryPage.None;
+    }
+
+    // FindRow searches the entire catalog. Keyboard navigation and restored anchors can
+    // target a row before the next viewport-driven page has been appended.
+    public HistoryRow GetScrollTarget(int catalogIndex)
+    {
+        if ((uint)catalogIndex >= (uint)TotalCount) throw new ArgumentOutOfRangeException(nameof(catalogIndex));
+        int index = catalogIndex - FirstRow;
+        if (index < -PageSize || index - Count >= PageSize)
         {
-            int index = Count++;
+            // A distant keyboard target must not emit thousands of individual additions.
+            OpenWindow(catalogIndex, PageSize);
+            CollectionChanged?.Invoke(this, new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Reset));
+        }
+        else if (index < 0) LoadPage(HistoryPage.Newer, -index);
+        else if (index >= Count) LoadPage(HistoryPage.Older, index - Count + 1);
+        return GetRow(catalogIndex - FirstRow);
+    }
+
+    public void LoadPage(HistoryPage page, int rows = PageSize)
+    {
+        if (page == HistoryPage.None) return;
+        bool prepend = page == HistoryPage.Newer;
+        int additions = Math.Min(rows, prepend ? FirstRow : TotalCount - FirstRow - Count);
+        for (int i = 0; i < additions; i++)
+        {
+            if (prepend) FirstRow--;
+            int index = prepend ? 0 : Count;
+            Count++;
             // Individual additions are supported by WinUI's collection adapter; no Reset
             // or range notification that could recycle the already displayed images.
             CollectionChanged?.Invoke(this, new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Add, GetRow(index), index));
@@ -83,16 +165,17 @@ public sealed class HistoryRowSource : IList, INotifyCollectionChanged
     public HistoryRow GetRow(int index)
     {
         if ((uint)index >= (uint)Count) throw new ArgumentOutOfRangeException(nameof(index));
-        if (_cache.TryGetValue(index, out var cached)) return cached;
+        int catalogIndex = FirstRow + index;
+        if (_cache.TryGetValue(catalogIndex, out var cached)) return cached;
         int lo = 0, hi = _groups.Count - 1;
         while (lo < hi)
         {
             int mid = (lo + hi + 1) / 2;
-            if (_groups[mid].Start <= index) lo = mid;
+            if (_groups[mid].Start <= catalogIndex) lo = mid;
             else hi = mid - 1;
         }
         var group = _groups[lo];
-        int row = index - group.Start - 1;
+        int row = catalogIndex - group.Start - 1;
         var cells = new List<HistoryListItem>(_columns);
         if (row >= 0)
         {
@@ -107,9 +190,9 @@ public sealed class HistoryRowSource : IList, INotifyCollectionChanged
                 cells.Add(item);
             }
         }
-        var result = new HistoryRow(_version, index, group.Date, row < 0, cells);
-        _cache.Add(index, result);
-        _cacheOrder.Enqueue(index);
+        var result = new HistoryRow(_version, catalogIndex, group.Date, row < 0, cells);
+        _cache.Add(catalogIndex, result);
+        _cacheOrder.Enqueue(catalogIndex);
         while (_cache.Count > CacheLimit) _cache.Remove(_cacheOrder.Dequeue());
         return result;
     }
@@ -130,7 +213,12 @@ public sealed class HistoryRowSource : IList, INotifyCollectionChanged
     }
 
     public object? this[int index] { get => GetRow(index); set => throw new NotSupportedException(); }
-    public int IndexOf(object? value) => value is HistoryRow row && row.Version == _version ? row.Index : -1;
+    public int IndexOf(object? value)
+    {
+        if (value is not HistoryRow row || row.Version != _version) return -1;
+        int index = row.CatalogIndex - FirstRow;
+        return (uint)index < (uint)Count ? index : -1;
+    }
     public bool Contains(object? value) => IndexOf(value) >= 0;
     public bool IsReadOnly => true;
     public bool IsFixedSize => false;

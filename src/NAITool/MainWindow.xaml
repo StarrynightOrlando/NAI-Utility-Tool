@@ -1936,6 +1936,7 @@
                               Visibility="Collapsed"
                               SelectionMode="None"
                               IsItemClickEnabled="False"
+                              ContainerContentChanging="OnHistoryContainerContentChanging"
                               SizeChanged="OnHistoryListSizeChanged"
                               Loaded="OnHistoryListViewLoaded"
                               Unloaded="OnHistoryListViewUnloaded"

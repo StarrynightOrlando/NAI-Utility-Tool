@@ -9,8 +9,9 @@ dotnet build NAITool.sln -c Debug -p:Platform=x64 --no-restore -v:minimal
 ```
 
 The first suite uses 200,000 synthetic paths and 10,000 random row accesses. It checks the full
-scroll range, bounded row cache, gallery packing, date boundaries, immutable snapshots, pending
-completion, insertion/deletion anchor lookup, and cancellable disk scanning. It does not create
+scroll range, bounded row cache, gallery packing, date jumps, bidirectional prefetch,
+stable row identity during prepends, keyboard navigation across unloaded pages, pending completion,
+insertion/deletion anchor lookup, and cancellable disk scanning. It does not create
 200,000 PNGs or instantiate WinUI controls. Scanner fixtures use an isolated temporary folder.
 
 The Windows-only thumbnail suite creates temporary 4096-pixel PNGs and exercises the production
@@ -21,6 +22,16 @@ decoder, including high-DPI sizing, corrupt input, cancellation, and stream disp
 These checks still require the real application; the model tests do not validate native
 ScrollViewer layout, pointer input, frame rate, or pixel-offset restoration.
 
+- Cold-start in generation mode with 63 images on the newest date and several hundred on earlier
+  dates. The first date header and its images fill exactly 64 rows. Without first opening the
+  gallery or changing dates, scroll down and verify the next date appears. Continue across at
+  least four pages, then check that the oldest thumbnail appears and the list stops growing.
+- Select a date with at least 200 images on each side. Verify the date header is at the top.
+  Scroll up through newer dates, then down past the selected date to the oldest image. Repeat
+  by dragging to the very top each time. Each prepend should keep the previous first thumbnail
+  in place, including when it is partially clipped. Verify both ends stop at the correct files.
+- Select an older date in the gallery, resize the thumbnails, then switch back to the sidebar.
+  Verify newer images remain reachable. Repeat with sparse favorites and a date with no favorites.
 - With a large history, drag the scrollbar to the middle and end, then rapidly reverse direction.
   Verify the final image remains reachable and loading settles on the current viewport.
 - Switch between the generation sidebar and gallery, then resize across gallery column boundaries.
