@@ -29,6 +29,8 @@ The current project version is `1.3.2`. The project is still evolving quickly, a
 ### Image-to-Image and Mask Editing
 
 - Supports masked inpainting and denoise-based image-to-image modes.
+- Opening, dropping or sending an image to I2I scales both axes to fill the canvas. This preserves the full frame and existing transparency. Different aspect ratios stretch the image. You can still expand the canvas manually for outpainting.
+- Apply sends the full composite to Generation and saves it in today's history under `output/YYYY-MM-DD/`. The source file is untouched and unselected previews stay out of history. In privacy mode, use Save As to keep the result.
 - Inpainting requests use nearest-neighbor sampling to reduce the original mask to a 1/8-width, 1/8-height grid (rounded down, minimum one pixel), map alpha > 155 to opaque white and all other pixels to opaque black, then enlarge it back to the exact canvas dimensions with nearest-neighbor sampling before lossless WebP encoding; the source image, generation dimensions, and local mask exports keep their original size.
 - Includes a Win2D canvas with brush, eraser, rectangle mask, undo, redo, zoom, and pan tools.
 - Supports mask preview, invert, expand, shrink, clear, fill transparent area, crop canvas, and image alignment.

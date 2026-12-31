@@ -153,9 +153,7 @@ public sealed partial class MainWindow
             }
             else
             {
-                TxtStatus.Text = _settings.Settings.PrivacyMode
-                    ? L("generate.status.privacy_manual_save_required")
-                    : L("generate.status.auto_saved_output");
+                await SaveAsInternal(stripMetadata: false);
             }
         }
     }
@@ -655,7 +653,11 @@ public sealed partial class MainWindow
 
             bool wasDirty = MaskCanvas.HasWorkspaceChangesSinceClean();
             bool previewDirty = _i2iPreviewDirty;
-            await MaskCanvas.ReloadImagePreservingWorkspaceAsync(path);
+            var reloaded = await MaskCanvas.ReloadImagePreservingWorkspaceAsync(path);
+            if (reloaded == null) return;
+            // A previous generation's raw pixels no longer represent this fitted source.
+            _lastGeneratedImageBytes = null;
+            _i2iImageTextChunks = ImageMetadataService.ReadRoundTripTextChunks(reloaded);
             if (!wasDirty && !previewDirty)
                 MarkI2IWorkspaceClean();
             _i2iPreviewDirty = previewDirty;

@@ -799,9 +799,12 @@ public sealed partial class MainWindow
 
         try
         {
+            var editMode = _i2iResultIndex >= 0 && _i2iResultIndex < _i2iResultCandidates.Count
+                ? _i2iResultCandidates[_i2iResultIndex].EditMode
+                : _i2iEditMode;
             await ApplyInpaintResultAsync();
             TxtStatus.Text = L("inpaint.result_applied");
-            await SendConfirmedI2IToGenerationAsync();
+            await SendConfirmedI2IToGenerationAsync(editMode);
         }
         catch (Exception ex) { TxtStatus.Text = Lf("inpaint.apply_failed", ex.Message); }
         finally

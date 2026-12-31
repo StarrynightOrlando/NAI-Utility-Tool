@@ -231,12 +231,21 @@ public sealed partial class MaskCanvasControl : UserControl
                 return (preset.W, preset.H);
         }
 
+        // With a full-frame fit, preserving one long edge at the expense of the
+        // other can turn a landscape photo into a portrait. Match aspect first
+        // when rounding up both edges would exceed the protected pixel budget.
+        if ((long)RoundUpToMultipleOf64(imgW) * RoundUpToMultipleOf64(imgH) > AssetProtectionMaxPixels)
+        {
+            double ratio = (double)imgW / imgH;
+            var preset = CanvasPresets.MinBy(p => Math.Abs(Math.Log(((double)p.W / p.H) / ratio)));
+            var fit = ResolveAssetProtectionFallbackSize(imgW, imgH);
+            double fitError = Math.Abs(Math.Log(((double)fit.W / fit.H) / ratio));
+            double presetError = Math.Abs(Math.Log(((double)preset.W / preset.H) / ratio));
+            return fitError < presetError ? fit : (preset.W, preset.H);
+        }
+
         if (TryResolveAssetProtectionMatchedEdge(imgW, imgH, out var matchedEdgeSize))
             return matchedEdgeSize;
-
-        if ((long)imgW * imgH > AssetProtectionMaxPixels &&
-            TrySelectContainedPreset(imgW, imgH, out var containedLargeSize))
-            return containedLargeSize;
 
         if (TrySelectCoveringPreset(imgW, imgH, out var coveringSize))
             return coveringSize;
@@ -544,20 +553,75 @@ public sealed partial class MaskCanvasControl : UserControl
         }
     }
 
-    private bool ApplyImportCanvasSize(uint imageWidth, uint imageHeight)
+    // The document owns the fitted bitmap. Fit the actual pixels once at import
+    // so that painting, previews, undo, exports and the request share coordinates.
+    private static CanvasBitmap FitImportedBitmap(CanvasBitmap source, int width, int height)
     {
+        var pixels = source.SizeInPixels;
+        if (pixels.Width == width && pixels.Height == height)
+            return source;
+
+        using (source)
+        {
+            var fitted = new CanvasRenderTarget(source.Device, width, height, 96f);
+            try
+            {
+                // Hard borders clamp the interpolation kernel at the edge of the
+                // source, avoiding translucent seams without flattening its alpha.
+                using var scale = new ScaleEffect
+                {
+                    Source = source,
+                    Scale = new Vector2((float)width / pixels.Width, (float)height / pixels.Height),
+                    BorderMode = EffectBorderMode.Hard,
+                    InterpolationMode = CanvasImageInterpolation.HighQualityCubic,
+                };
+                using var ds = fitted.CreateDrawingSession();
+                ds.Clear(Colors.Transparent);
+                ds.DrawImage(scale);
+                return fitted;
+            }
+            catch
+            {
+                fitted.Dispose();
+                throw;
+            }
+        }
+    }
+
+    private bool ImportBitmap(CanvasBitmap bitmap, string? filePath)
+    {
+        var pixels = bitmap.SizeInPixels;
+        var size = ResolveImportCanvasSize((int)pixels.Width, (int)pixels.Height, UseAssetProtectionCanvasSizing);
+        bool resized = pixels.Width != size.W || pixels.Height != size.H;
+        var fitted = FitImportedBitmap(bitmap, size.W, size.H);
         CancelMaskMove();
-        if (_device == null) return false;
-
-        var size = ResolveImportCanvasSize((int)imageWidth, (int)imageHeight, UseAssetProtectionCanvasSizing);
-        if (_canvasWidth == size.W && _canvasHeight == size.H)
-            return false;
-
-        _canvasWidth = size.W;
-        _canvasHeight = size.H;
-        lock (_renderLock) { _document.Initialize(_device, size.W, size.H); }
-        RegenerateCheckerboard();
-        return true;
+        _resourcesReady = false;
+        try
+        {
+            lock (_renderLock)
+            {
+                if (_canvasWidth != size.W || _canvasHeight != size.H)
+                {
+                    _canvasWidth = size.W;
+                    _canvasHeight = size.H;
+                    _document.Initialize(_device!, size.W, size.H);
+                    RegenerateCheckerboard();
+                }
+                else
+                    _document.ClearMask();
+                _document.SetOriginalImage(fitted);
+            }
+        }
+        finally
+        {
+            _resourcesReady = true;
+        }
+        _undoManager.Clear();
+        _loadedFilePath = !string.IsNullOrWhiteSpace(filePath) ? filePath : null;
+        FitToScreen();
+        MarkWorkspaceClean();
+        ContentChanged?.Invoke();
+        return resized;
     }
 
     public async Task LoadImageAsync(StorageFile file)
@@ -570,19 +634,7 @@ public sealed partial class MaskCanvasControl : UserControl
 
             uint imgW = bitmap.SizeInPixels.Width;
             uint imgH = bitmap.SizeInPixels.Height;
-            bool sizeChanged = false;
-
-            _resourcesReady = false;
-            sizeChanged = ApplyImportCanvasSize(imgW, imgH);
-
-            _document.SetOriginalImage(bitmap);
-            lock (_renderLock) { _document.ClearMask(); }
-            _resourcesReady = true;
-            _undoManager.Clear();
-            _loadedFilePath = file.Path;
-            FitToScreen();
-            MarkWorkspaceClean();
-            ContentChanged?.Invoke();
+            bool sizeChanged = ImportBitmap(bitmap, file.Path);
 
             string msg = LocalizationService.Instance.Format("mask_canvas.image_loaded", file.Name, imgW, imgH);
             if (sizeChanged)
@@ -602,18 +654,7 @@ public sealed partial class MaskCanvasControl : UserControl
 
         uint imgW = bitmap.SizeInPixels.Width;
         uint imgH = bitmap.SizeInPixels.Height;
-        bool sizeChanged = false;
-
-        _resourcesReady = false;
-        sizeChanged = ApplyImportCanvasSize(imgW, imgH);
-        _document.SetOriginalImage(bitmap);
-        lock (_renderLock) { _document.ClearMask(); }
-        _resourcesReady = true;
-        _undoManager.Clear();
-        _loadedFilePath = !string.IsNullOrWhiteSpace(filePath) ? filePath : null;
-        FitToScreen();
-        MarkWorkspaceClean();
-        ContentChanged?.Invoke();
+        bool sizeChanged = ImportBitmap(bitmap, filePath);
 
         string msg = LocalizationService.Instance.Format("mask_canvas.image_loaded_simple", imgW, imgH);
         if (sizeChanged)
@@ -621,33 +662,39 @@ public sealed partial class MaskCanvasControl : UserControl
         StatusMessage?.Invoke(msg);
     }
 
-    public async Task ReloadImagePreservingWorkspaceAsync(string filePath)
+    public async Task<byte[]?> ReloadImagePreservingWorkspaceAsync(string filePath)
     {
-        if (_device == null || _canvas == null) return;
+        if (_device == null || _canvas == null) return null;
         try
         {
-            var file = await StorageFile.GetFileFromPathAsync(filePath);
-            using var stream = await file.OpenReadAsync();
+            var bytes = await File.ReadAllBytesAsync(filePath);
+            using var memory = new MemoryStream(bytes);
+            using var stream = memory.AsRandomAccessStream();
             var bitmap = await CanvasBitmap.LoadAsync(_device, stream, 96f);
 
             uint imgW = bitmap.SizeInPixels.Width;
             uint imgH = bitmap.SizeInPixels.Height;
 
-            _resourcesReady = false;
-            _document.SetOriginalImage(bitmap, preserveImageOffset: true);
-            _resourcesReady = true;
-            _loadedFilePath = file.Path;
+            // Keep any subsequent canvas expansion, translation and mask intact.
+            var previous = _document.OriginalImage?.SizeInPixels;
+            var fitted = FitImportedBitmap(bitmap, (int?)previous?.Width ?? _canvasWidth,
+                (int?)previous?.Height ?? _canvasHeight);
+            lock (_renderLock)
+                _document.SetOriginalImage(fitted, preserveImageOffset: true);
+            _loadedFilePath = filePath;
             ContentChanged?.Invoke();
 
             StatusMessage?.Invoke(LocalizationService.Instance.Format(
                 "image.reload.loaded",
-                file.Name,
+                Path.GetFileName(filePath),
                 imgW,
                 imgH));
+            return bytes;
         }
         catch (Exception ex)
         {
             StatusMessage?.Invoke(LocalizationService.Instance.Format("common.load_failed", ex.Message));
+            return null;
         }
     }
 
