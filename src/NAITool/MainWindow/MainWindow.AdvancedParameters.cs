@@ -36,6 +36,69 @@ namespace NAITool;
 
 public sealed partial class MainWindow
 {
+    private bool _stretchI2IImage;
+    private bool _syncingStretchSwitch;
+    private ToggleSwitch? _advancedStretchSwitch;
+
+    private void SyncStretchSwitches()
+    {
+        _syncingStretchSwitch = true;
+        try
+        {
+            foreach (var toggle in new[] { StretchI2IImage, _advancedStretchSwitch })
+            {
+                if (toggle == null) continue;
+                toggle.OnContent = toggle.OffContent = L("size.stretch");
+                toggle.IsOn = _stretchI2IImage;
+                ToolTipService.SetToolTip(toggle, L("size.stretch_hint"));
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggle, L("size.stretch"));
+            }
+        }
+        finally { _syncingStretchSwitch = false; }
+    }
+
+    private bool CanChangeI2ISize()
+    {
+        if (_currentMode != AppMode.I2I || (MaskCanvas.CanMoveImage && !MaskCanvas.IsActivelyDrawing &&
+            !_i2iResultApplying && !_inpaintResultExporting)) return true;
+        TxtStatus.Text = L("size.stretch_busy");
+        return false;
+    }
+
+    private void OnStretchI2IImageToggled(object sender, RoutedEventArgs e)
+    {
+        if (_syncingStretchSwitch || sender is not ToggleSwitch toggle || toggle.IsOn == _stretchI2IImage) return;
+        try
+        {
+            if (_currentMode != AppMode.I2I || !CanChangeI2ISize()) return;
+            bool enabled = toggle.IsOn;
+            if (MaskCanvas.SetStretchLayout(MaskCanvas.CanvasW, MaskCanvas.CanvasH, enabled))
+                _lastGeneratedImageBytes = null;
+            _stretchI2IImage = enabled;
+            TxtStatus.Text = L(enabled ? "size.stretch_on" : "size.stretch_off");
+            SettingsService.SaveStretchPreference(enabled);
+        }
+        catch (Exception ex)
+        {
+            TxtStatus.Text = Lf("size.stretch_error", ex.Message);
+        }
+        finally { SyncStretchSwitches(); }
+    }
+
+    private void ResizeI2ICanvas(int width, int height)
+    {
+        if (_stretchI2IImage)
+        {
+            if (MaskCanvas.SetStretchLayout(width, height, stretch: true))
+                _lastGeneratedImageBytes = null;
+        }
+        else
+        {
+            MaskCanvas.InitializeCanvas(width, height);
+            MaskCanvas.FitToScreen();
+        }
+    }
+
     private async void OnPresetResolutionSelected(object sender, RoutedEventArgs e)
     {
         if (sender is MenuFlyoutItem item && item.Tag is (int w, int h))
@@ -45,7 +108,8 @@ public sealed partial class MainWindow
                 TxtStatus.Text = L("size.presets.protection_hint");
                 return;
             }
-            if (_currentMode == AppMode.I2I && MaskCanvas.HasMaskContent() &&
+            if (!CanChangeI2ISize()) return;
+            if (_currentMode == AppMode.I2I && !_stretchI2IImage && MaskCanvas.HasMaskContent() &&
                 (MaskCanvas.CanvasW != w || MaskCanvas.CanvasH != h))
             {
                 var dialog = new ContentDialog
@@ -78,8 +142,7 @@ public sealed partial class MainWindow
                 if (_currentMode == AppMode.I2I &&
                     (MaskCanvas.CanvasW != _customWidth || MaskCanvas.CanvasH != _customHeight))
                 {
-                    MaskCanvas.InitializeCanvas(_customWidth, _customHeight);
-                    MaskCanvas.FitToScreen();
+                    ResizeI2ICanvas(_customWidth, _customHeight);
                 }
                 TxtStatus.Text = Lf("size.preset_applied", w, h);
                 UpdateSizeWarningVisuals();
@@ -93,12 +156,14 @@ public sealed partial class MainWindow
 
     private void OnSwapSizeDimensions(object sender, RoutedEventArgs e)
     {
+        if (!CanChangeI2ISize()) return;
         ApplyMaxSizeInput(_customHeight, _customWidth, fromAdvancedPanel: false, changedBox: NbMaxWidth);
         TxtStatus.Text = Lf("size.swapped", _customWidth, _customHeight);
     }
 
     private void OnAdvSwapSizeDimensions(object sender, RoutedEventArgs e)
     {
+        if (!CanChangeI2ISize()) return;
         ApplyMaxSizeInput(_customHeight, _customWidth, fromAdvancedPanel: true, changedBox: _advNbMaxWidth);
         TxtStatus.Text = Lf("size.swapped", _customWidth, _customHeight);
     }
@@ -125,6 +190,11 @@ public sealed partial class MainWindow
 
     private void ApplyMaxSizeInput(int width, int height, bool fromAdvancedPanel, NumberBox? changedBox = null)
     {
+        if (!CanChangeI2ISize())
+        {
+            SetSizeInputsSilently(_customWidth, _customHeight);
+            return;
+        }
         _isUpdatingMaxSize = true;
         try
         {
@@ -145,8 +215,7 @@ public sealed partial class MainWindow
             if (_currentMode == AppMode.I2I &&
                 (MaskCanvas.CanvasW != _customWidth || MaskCanvas.CanvasH != _customHeight))
             {
-                MaskCanvas.InitializeCanvas(_customWidth, _customHeight);
-                MaskCanvas.FitToScreen();
+                ResizeI2ICanvas(_customWidth, _customHeight);
                 TxtStatus.Text = Lf("size.canvas_resized", _customWidth, _customHeight);
             }
             else if (fromAdvancedPanel)

@@ -270,6 +270,13 @@ public sealed partial class MainWindow
         sizeStack.Children.Add(sizeHeader);
         sizeStack.Children.Add(_advCboSize);
         sizeStack.Children.Add(_advMaxSizePanel);
+        if (_currentMode == AppMode.I2I)
+        {
+            _advancedStretchSwitch = new ToggleSwitch { MinWidth = 0, HorizontalAlignment = HorizontalAlignment.Left };
+            _advancedStretchSwitch.Toggled += OnStretchI2IImageToggled;
+            sizeStack.Children.Add(_advancedStretchSwitch);
+            SyncStretchSwitches();
+        }
 
         var titleText = new TextBlock
         {
@@ -369,6 +376,7 @@ public sealed partial class MainWindow
             SaveAdvancedPanelToSettings();
             _advParamsFlyout = null;
             _advRootPanel = null;
+            _advancedStretchSwitch = null;
             _advancedEditingParameters = null;
         };
 
@@ -403,6 +411,7 @@ public sealed partial class MainWindow
             _advParamsFlyout.Hide();
             _advParamsFlyout = null;
             _advRootPanel = null;
+            _advancedStretchSwitch = null;
             _advancedEditingParameters = null;
         }
     }

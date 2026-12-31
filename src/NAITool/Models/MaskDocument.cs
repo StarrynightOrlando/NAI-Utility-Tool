@@ -1,6 +1,7 @@
 using System;
 using System.Numerics;
 using Microsoft.Graphics.Canvas;
+using Microsoft.Graphics.Canvas.Effects;
 
 namespace NAITool.Models;
 
@@ -11,6 +12,8 @@ namespace NAITool.Models;
 public class MaskDocument : IDisposable
 {
     private CanvasBitmap? _originalImage;
+    private CanvasBitmap? _freeImage;
+    private Vector2 _freeOffset;
     private CanvasRenderTarget? _maskTarget;
 
     public CanvasBitmap? OriginalImage => _originalImage;
@@ -44,7 +47,7 @@ public class MaskDocument : IDisposable
     public void SetOriginalImage(CanvasBitmap? bitmap, bool preserveImageOffset = false)
     {
         var previousOffset = ImageOffset;
-        _originalImage?.Dispose();
+        ReleaseImages();
         _originalImage = bitmap;
 
         if (bitmap != null)
@@ -59,6 +62,95 @@ public class MaskDocument : IDisposable
         {
             ImageOffset = Vector2.Zero;
         }
+    }
+
+    private void ReleaseImages()
+    {
+        if (!ReferenceEquals(_freeImage, _originalImage)) _freeImage?.Dispose();
+        _freeImage = null;
+        _originalImage?.Dispose();
+        _originalImage = null;
+    }
+
+    // The caller owns the result. Always sample the free-canvas source, even
+    // after a series of width / height edits or a landscape-portrait round trip.
+    public static CanvasRenderTarget ScaleImage(CanvasBitmap source, int width, int height)
+    {
+        var target = new CanvasRenderTarget(source.Device, width, height, 96f);
+        try
+        {
+            var pixels = source.SizeInPixels;
+            using var scale = new ScaleEffect
+            {
+                Source = source,
+                Scale = new Vector2((float)width / pixels.Width, (float)height / pixels.Height),
+                BorderMode = EffectBorderMode.Hard,
+                InterpolationMode = CanvasImageInterpolation.HighQualityCubic,
+            };
+            using var ds = target.CreateDrawingSession();
+            ds.Clear(Windows.UI.Color.FromArgb(0, 0, 0, 0));
+            ds.DrawImage(scale);
+            return target;
+        }
+        catch
+        {
+            target.Dispose();
+            throw;
+        }
+    }
+
+    public bool SetStretchLayout(CanvasDevice device, int width, int height, bool stretch)
+    {
+        if (!stretch && _freeImage == null) return false;
+        var source = _freeImage ?? _originalImage;
+        var offset = stretch ? Vector2.Zero : _freeOffset;
+        int imageWidth = stretch ? width : (int)source!.SizeInPixels.Width;
+        int imageHeight = stretch ? height : (int)source!.SizeInPixels.Height;
+        var oldSize = _originalImage?.SizeInPixels;
+        if (width == CanvasWidth && height == CanvasHeight &&
+            (source == null || (oldSize?.Width == imageWidth && oldSize?.Height == imageHeight && ImageOffset == offset)))
+        {
+            if (!stretch) _freeImage = null;
+            return false;
+        }
+
+        // Reproject the mask relative to the image, including a manually moved
+        // source. Prepare both surfaces before replacing the previous document.
+        var newMask = new CanvasRenderTarget(device, width, height, 96f);
+        CanvasBitmap? image = source;
+        try
+        {
+            using (var ds = newMask.CreateDrawingSession())
+            {
+                ds.Clear(Windows.UI.Color.FromArgb(0, 0, 0, 0));
+                if (_maskTarget != null)
+                {
+                    double sx = (double)imageWidth / ((int?)oldSize?.Width ?? CanvasWidth);
+                    double sy = (double)imageHeight / ((int?)oldSize?.Height ?? CanvasHeight);
+                    var from = PixelAlignedImageOffset;
+                    var dest = new Windows.Foundation.Rect(MathF.Round(offset.X) - from.X * sx,
+                        MathF.Round(offset.Y) - from.Y * sy, CanvasWidth * sx, CanvasHeight * sy);
+                    ds.DrawImage(_maskTarget, dest, _maskTarget.Bounds, 1f, CanvasImageInterpolation.NearestNeighbor);
+                }
+            }
+            if (source != null && (source.SizeInPixels.Width != imageWidth || source.SizeInPixels.Height != imageHeight))
+                image = ScaleImage(source, imageWidth, imageHeight);
+        }
+        catch
+        {
+            newMask.Dispose();
+            throw;
+        }
+        if (_freeImage == null) _freeOffset = ImageOffset;
+        if (!ReferenceEquals(_originalImage, source)) _originalImage?.Dispose();
+        _freeImage = stretch ? source : null;
+        _originalImage = image;
+        _maskTarget?.Dispose();
+        _maskTarget = newMask;
+        CanvasWidth = width;
+        CanvasHeight = height;
+        ImageOffset = offset;
+        return true;
     }
 
     /// <summary>获取遮罩快照（像素数据）。</summary>
@@ -93,6 +185,6 @@ public class MaskDocument : IDisposable
     public void Dispose()
     {
         _maskTarget?.Dispose();
-        _originalImage?.Dispose();
+        ReleaseImages();
     }
 }

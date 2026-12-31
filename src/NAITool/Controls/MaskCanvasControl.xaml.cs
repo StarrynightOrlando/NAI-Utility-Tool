@@ -562,30 +562,33 @@ public sealed partial class MaskCanvasControl : UserControl
             return source;
 
         using (source)
+            return MaskDocument.ScaleImage(source, width, height);
+    }
+
+    public bool SetStretchLayout(int width, int height, bool stretch)
+    {
+        if (_device == null) return false;
+        CancelMaskMove();
+        _resourcesReady = false;
+        try
         {
-            var fitted = new CanvasRenderTarget(source.Device, width, height, 96f);
-            try
+            lock (_renderLock)
             {
-                // Hard borders clamp the interpolation kernel at the edge of the
-                // source, avoiding translucent seams without flattening its alpha.
-                using var scale = new ScaleEffect
-                {
-                    Source = source,
-                    Scale = new Vector2((float)width / pixels.Width, (float)height / pixels.Height),
-                    BorderMode = EffectBorderMode.Hard,
-                    InterpolationMode = CanvasImageInterpolation.HighQualityCubic,
-                };
-                using var ds = fitted.CreateDrawingSession();
-                ds.Clear(Colors.Transparent);
-                ds.DrawImage(scale);
-                return fitted;
-            }
-            catch
-            {
-                fitted.Dispose();
-                throw;
+                if (!_document.SetStretchLayout(_device, width, height, stretch)) return false;
+                _canvasWidth = width;
+                _canvasHeight = height;
+                RegenerateCheckerboard();
             }
         }
+        finally
+        {
+            _resourcesReady = true;
+        }
+        // Existing mask snapshots are in the previous pixel coordinate system.
+        _undoManager.Clear();
+        FitToScreen();
+        ContentChanged?.Invoke();
+        return true;
     }
 
     private bool ImportBitmap(CanvasBitmap bitmap, string? filePath)

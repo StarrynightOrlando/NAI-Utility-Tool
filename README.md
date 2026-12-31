@@ -29,7 +29,9 @@ The current project version is `1.3.2`. The project is still evolving quickly, a
 ### Image-to-Image and Mask Editing
 
 - Supports masked inpainting and denoise-based image-to-image modes.
-- Opening, dropping or sending an image to I2I scales both axes to fill the canvas. This preserves the full frame and existing transparency. Different aspect ratios stretch the image. You can still expand the canvas manually for outpainting.
+- Opening, dropping or sending an image to I2I fits the full frame to the initial canvas and preserves existing transparency.
+- **Stretch to fit** appears below the I2I size fields and in the advanced panel. It starts off for free positioning, local inpainting and outpainting. Turn it on to fill the current canvas and scale the image and mask together when using presets, editing dimensions or swapping width and height. Different aspect ratios stretch the image.
+- Turn it off to return to the free-canvas image size and position. Scaling resets brush undo history. The app remembers the last selection across restarts.
 - Apply sends the full composite to Generation and saves it in today's history under `output/YYYY-MM-DD/`. The source file is untouched and unselected previews stay out of history. In privacy mode, use Save As to keep the result.
 - Inpainting requests use nearest-neighbor sampling to reduce the original mask to a 1/8-width, 1/8-height grid (rounded down, minimum one pixel), map alpha > 155 to opaque white and all other pixels to opaque black, then enlarge it back to the exact canvas dimensions with nearest-neighbor sampling before lossless WebP encoding; the source image, generation dimensions, and local mask exports keep their original size.
 - Includes a Win2D canvas with brush, eraser, rectangle mask, undo, redo, zoom, and pan tools.

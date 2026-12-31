@@ -78,12 +78,69 @@ public sealed partial class MainWindow
             transparent ? "Original transparency preserved" : "All exported pixels opaque");
     }
 
+    private async Task CheckStretchAsync()
+    {
+        Check(!StretchI2IImage.IsOn && StretchI2IImage.Visibility == Visibility.Visible,
+            "Free canvas is the default for an existing or fresh configuration");
+        Check(await SendImageToI2IAsync(TestPng(1536, 1088), importMetadata: false), "Landscape import");
+        var doc = MaskCanvas.Document;
+        var original = doc.OriginalImage!;
+        var pixels = original.GetPixelBytes();
+        void Preset(int w, int h) => OnPresetResolutionSelected(CreateSizePresetItem(w, h), new RoutedEventArgs());
+        Preset(1216, 832);
+        Check(MaskCanvas.CanvasW == 1216 && MaskCanvas.CanvasH == 832 &&
+            ReferenceEquals(original, doc.OriginalImage), "Free canvas keeps the larger source intact");
+        doc.ImageOffset = new Vector2(-32, -64);
+        using (var ds = doc.MaskTarget!.CreateDrawingSession())
+            ds.FillRectangle(332, 188, 40, 40, Microsoft.UI.Colors.White);
+        void CheckMask(int w, int h)
+        {
+            var mask = doc.MaskTarget!.GetPixelColors();
+            Check(mask[(h / 4) * w + w / 4].A > 250 && mask[(h / 2) * w + w / 2].A == 0,
+                $"Painted mark remains at the same image point at {w}x{h}");
+        }
+        StretchI2IImage.IsOn = true;
+        CheckFit(1216, 832);
+        CheckMask(1216, 832);
+        Preset(832, 1216);
+        CheckFit(832, 1216);
+        CheckMask(832, 1216);
+        OnSwapSizeDimensions(this, new RoutedEventArgs());
+        CheckFit(1216, 832);
+        NbMaxWidth.Value = 960;
+        NbMaxHeight.Value = 704;
+        CheckFit(960, 704);
+        CheckMask(960, 704);
+        ShowAdvancedParamsWindow();
+        await Task.Delay(200);
+        Check(_advancedStretchSwitch?.IsOn == true, "Advanced panel reflects the sidebar selection");
+        _advNbMaxHeight.Value = 768;
+        CheckFit(960, 768);
+        OnAdvSwapSizeDimensions(this, new RoutedEventArgs());
+        CheckFit(768, 960);
+        CheckMask(768, 960);
+        _advancedStretchSwitch!.IsOn = false;
+        Check(!StretchI2IImage.IsOn && doc.ImageOffset == new Vector2(-32, -64) &&
+            doc.OriginalImage!.GetPixelBytes().SequenceEqual(pixels),
+            "Turning stretch off restores the free offset and exact original pixels");
+        Check(!SettingsService.LoadStretchPreference(), "Off preference saved");
+        CloseAdvancedParamsWindow();
+        StretchI2IImage.IsOn = true;
+        CheckFit(768, 960);
+        CheckMask(768, 960);
+        Check(SettingsService.LoadStretchPreference(), "On preference saved");
+        SwitchMode(AppMode.ImageGeneration);
+        Check(StretchI2IImage.Visibility == Visibility.Collapsed, "Generation hides the I2I switch");
+        SwitchMode(AppMode.I2I);
+    }
+
     internal async Task CheckRedrawAsync(bool restart)
     {
         Check(!_settings.HasApiTokens, "Isolated configuration without credentials");
         while (_historyLoadCts != null) await Task.Delay(20);
         if (restart)
         {
+            Check(StretchI2IImage.IsOn && _stretchI2IImage, "Last stretch selection restored after restart");
             Check(_historyFiles.Count == 1 && Path.GetFileName(_historyFiles[0]).StartsWith("inpaint_"),
                 "Exactly one confirmed composite indexed after restart");
             await ShowHistoryImageAsync(_historyFiles[0]);
@@ -97,6 +154,7 @@ public sealed partial class MainWindow
         MaskCanvas.UseAssetProtectionCanvasSizing = false;
         SwitchMode(AppMode.I2I);
         await Task.Delay(250);
+        await CheckStretchAsync();
         var path = Path.Combine(AppRootDir, "source.png");
         var source = TestPng(301, 401);
         await File.WriteAllBytesAsync(path, source);

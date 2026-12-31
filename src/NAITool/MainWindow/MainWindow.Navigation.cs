@@ -100,6 +100,7 @@ public sealed partial class MainWindow
 
         GenPreviewArea.Visibility = isGen ? Visibility.Visible : Visibility.Collapsed;
         MaskCanvas.Visibility = isI2I ? Visibility.Visible : Visibility.Collapsed;
+        StretchI2IImage.Visibility = isI2I ? Visibility.Visible : Visibility.Collapsed;
         UpscalePreviewArea.Visibility = isUpscale ? Visibility.Visible : Visibility.Collapsed;
         EffectsPreviewArea.Visibility = isPost ? Visibility.Visible : Visibility.Collapsed;
         InspectPreviewArea.Visibility = isReader ? Visibility.Visible : Visibility.Collapsed;

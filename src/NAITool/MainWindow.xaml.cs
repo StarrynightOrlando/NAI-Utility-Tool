@@ -347,6 +347,7 @@ public sealed partial class MainWindow : Window
 
         bool hadSettingsFileBeforeLoad = SettingsService.SettingsFileExists;
         _settings.Load();
+        _stretchI2IImage = SettingsService.LoadStretchPreference();
         try
         {
             bool persistDetectedLanguage = string.IsNullOrWhiteSpace(_settings.Settings.LanguageCode);

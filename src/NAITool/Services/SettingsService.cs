@@ -57,6 +57,36 @@ public class SettingsService
 
     public static bool SettingsFileExists => File.Exists(SettingsFilePath);
 
+    // Multiple windows save their general settings independently on close.
+    // Only an explicit choice may overwrite the last canvas mode.
+    private static string StretchPreferencePath => Path.Combine(ConfigDir, "i2i-stretch.json");
+
+    public static bool LoadStretchPreference()
+    {
+        try
+        {
+            return File.Exists(StretchPreferencePath) &&
+                bool.TryParse(File.ReadAllText(StretchPreferencePath), out var enabled) && enabled;
+        }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+    }
+
+    public static void SaveStretchPreference(bool enabled)
+    {
+        Directory.CreateDirectory(ConfigDir);
+        string temp = StretchPreferencePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllText(temp, enabled ? "true" : "false");
+            File.Move(temp, StretchPreferencePath, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temp)) File.Delete(temp);
+        }
+    }
+
     private static byte[] GetMachineEntropy()
     {
         using var regKey = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Cryptography");
