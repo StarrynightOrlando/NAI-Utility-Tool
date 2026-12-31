@@ -195,12 +195,14 @@ public sealed partial class MainWindow : Window
     private int _i2iResultSequence;
     private int _i2iResultSelectionVersion;
     private bool _i2iResultApplying;
+    private bool _inpaintResultExporting;
     private readonly Stack<I2IApplyWorkspaceState> _i2iApplyUndoStack = new();
     private readonly Stack<I2IApplyWorkspaceState> _i2iApplyRedoStack = new();
 
     private sealed class I2IResultCandidate
     {
         public required string FilePath { get; init; }
+        public required I2IEditMode EditMode { get; init; }
         public Dictionary<string, string>? TextChunks { get; init; }
     }
 
@@ -522,6 +524,7 @@ public sealed partial class MainWindow : Window
     {
         _activeLocalGenerationCount = Math.Max(0, _activeLocalGenerationCount + (running ? 1 : -1));
         _generateRequestRunning = _activeLocalGenerationCount > 0;
+        UpdateInpaintResultExportButton();
         if (_generateRequestRunning && _settings.Settings.EnableGenerationWaitingAnimation)
             StartGenerationPreviewPulse();
         else
